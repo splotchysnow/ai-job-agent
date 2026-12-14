@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import { apiFetch, errorMessage } from '@/lib/api';
+import { CopyButton, ErrorBanner, PageHeader, ScoreBadge, ScoreRing, Spinner, Toggle, scoreTone } from '@/components/ui';
 
 type HistoryEntry = {
   id: string;
@@ -41,9 +42,7 @@ export default function Home() {
   const [matchThreshold, setMatchThreshold] = useState(65);
   const [awaitingProceed, setAwaitingProceed] = useState(false);
   const [usedResume, setUsedResume] = useState('');
-  const [showUsedResume, setShowUsedResume] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [expandedHistory, setExpandedHistory] = useState<string | null>(null);
@@ -211,7 +210,6 @@ export default function Home() {
 
     const resume = effectiveResume();
     setUsedResume(resume);
-    setShowUsedResume(false);
 
     let matchData: { score: number; reason: string };
     try {
@@ -304,469 +302,384 @@ export default function Home() {
     }
   }
 
-  function copyToClipboard(text: string, key: string) {
-    navigator.clipboard.writeText(text);
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2000);
-  }
-
-  function scoreColor(score: number): string {
-    if (score >= matchThreshold) return 'text-green-400';
-    if (score >= matchThreshold - 20) return 'text-yellow-400';
-    return 'text-red-400';
-  }
-
   function clearHistory() {
     setHistory([]);
     setHistoryPage(0);
     localStorage.removeItem('jobHistory');
   }
 
+  const pageCount = Math.ceil(history.length / HISTORY_PAGE_SIZE);
+  const outputLabel = outputType === 'cover_letter' ? 'Cover letter' : 'Outreach email';
+
   return (
-    <main className="min-h-screen bg-gray-950 text-white p-8 select-none">
-      <div className="max-w-6xl mx-auto">
+    <main className="mx-auto max-w-6xl px-5 pb-16 pt-12 sm:px-8">
+      <PageHeader
+        eyebrow="Compose"
+        title={<>Apply with <em className="text-accent">intent.</em></>}
+        subtitle="Paste a job description and your resume. Get an honest match score, bullets tailored to the role, and an outreach email that sounds like you."
+      />
 
-        {/* Error banner */}
-        {error && (
-          <div className="mb-4 bg-red-900/40 border border-red-700/50 rounded-xl px-4 py-3 text-sm text-red-300 flex items-center justify-between select-text">
-            <span>{error}</span>
-            <button onClick={() => setError(null)} className="text-red-400 hover:text-white ml-4">✕</button>
-          </div>
-        )}
+      {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
 
-        {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-white">Job Application Agent</h1>
-          <p className="text-gray-500 mt-1 text-sm">Paste a job description, drop in your resume, and get a match score and outreach email in seconds.</p>
-        </div>
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+        {/* ── Inputs ─────────────────────────────────────────── */}
+        <div className="flex flex-col gap-6">
+          <StepCard n={1} title="About you" hint="Used to sign off your email.">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Field label="First name">
+                <input className="field" placeholder="Ada" value={firstName} onChange={e => handleFirstNameChange(e.target.value)} />
+              </Field>
+              <Field label="Last name">
+                <input className="field" placeholder="Lovelace" value={lastName} onChange={e => handleLastNameChange(e.target.value)} />
+              </Field>
+              <Field label="Field">
+                <select className="field" value={jobArea} onChange={e => handleJobAreaChange(e.target.value)}>
+                  {JOB_AREAS.map(a => <option key={a}>{a}</option>)}
+                </select>
+              </Field>
+            </div>
+          </StepCard>
 
-        {/* User Info Row */}
-        <div className="grid grid-cols-3 gap-4 mb-4">
-          <div className="bg-gray-900 rounded-2xl p-4 border border-gray-800">
-            <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2 block">First Name</label>
-            <input
-              className="w-full bg-gray-800 rounded-xl px-4 py-2 text-sm text-gray-100 outline-none border border-gray-700 focus:border-blue-500 transition-colors select-text"
-              placeholder="First name"
-              value={firstName}
-              onChange={e => handleFirstNameChange(e.target.value)}
-            />
-          </div>
-          <div className="bg-gray-900 rounded-2xl p-4 border border-gray-800">
-            <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2 block">Last Name</label>
-            <input
-              className="w-full bg-gray-800 rounded-xl px-4 py-2 text-sm text-gray-100 outline-none border border-gray-700 focus:border-blue-500 transition-colors select-text"
-              placeholder="Last name"
-              value={lastName}
-              onChange={e => handleLastNameChange(e.target.value)}
-            />
-          </div>
-          <div className="bg-gray-900 rounded-2xl p-4 border border-gray-800">
-            <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2 block">Job Area</label>
-            <select
-              className="w-full bg-gray-800 rounded-xl px-4 py-2 text-sm text-gray-100 outline-none border border-gray-700 focus:border-blue-500 transition-colors select-text"
-              value={jobArea}
-              onChange={e => handleJobAreaChange(e.target.value)}
-            >
-              <option>Software Engineering</option>
-              <option>Product Management</option>
-              <option>Data Science</option>
-              <option>Design</option>
-              <option>DevOps</option>
-              <option>Marketing</option>
-              <option>Sales</option>
-              <option>Finance</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Input Grid */}
-        <div className="grid grid-cols-2 gap-6 mb-4">
-
-          {/* Job Description */}
-          <div className="bg-gray-900 rounded-2xl p-6 border border-gray-800">
-            <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-3 block">Job Description</label>
+          <StepCard
+            n={2}
+            title="The role"
+            hint={autoExtract ? 'Title and company are detected when you click away.' : 'Paste the full posting.'}
+            action={extracting ? <span className="chip"><Spinner className="text-accent" /> Detecting</span> : undefined}
+          >
             <textarea
-              className="w-full bg-gray-800 rounded-xl p-4 text-sm text-gray-100 resize-none outline-none border border-gray-700 focus:border-blue-500 transition-colors select-text"
-              rows={10}
-              placeholder="Paste the job description here..."
+              className="field min-h-[220px]"
+              placeholder="Paste the job description here…"
               value={jobDescription}
               onChange={e => setJobDescription(e.target.value)}
               onBlur={extractJobInfo}
             />
-            <div className="mt-4 pt-4 border-t border-gray-800 grid grid-cols-2 gap-3">
-              <div>
-                <label className="text-xs text-gray-500 mb-1.5 block">
-                  Job Title {extracting && <span className="text-gray-600">· detecting...</span>}
-                </label>
-                <input
-                  className="w-full bg-gray-800 rounded-lg px-3 py-1.5 text-sm text-gray-200 outline-none border border-gray-700 focus:border-blue-500 transition-colors select-text"
-                  placeholder="auto-detected"
-                  value={jobTitle}
-                  onChange={e => setJobTitle(e.target.value)}
-                />
-              </div>
-              <div>
-                <label className="text-xs text-gray-500 mb-1.5 block">
-                  Company {extracting && <span className="text-gray-600">· detecting...</span>}
-                </label>
-                <input
-                  className="w-full bg-gray-800 rounded-lg px-3 py-1.5 text-sm text-gray-200 outline-none border border-gray-700 focus:border-blue-500 transition-colors select-text"
-                  placeholder="auto-detected"
-                  value={companyName}
-                  onChange={e => handleCompanyNameChange(e.target.value)}
-                />
-              </div>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <Field label="Job title">
+                <input className="field" placeholder={autoExtract ? 'Auto-detected' : 'e.g. Backend Engineer'} value={jobTitle} onChange={e => setJobTitle(e.target.value)} />
+              </Field>
+              <Field label="Company">
+                <input className="field" placeholder={autoExtract ? 'Auto-detected' : 'e.g. Acme'} value={companyName} onChange={e => handleCompanyNameChange(e.target.value)} />
+              </Field>
             </div>
-          </div>
+          </StepCard>
 
-          {/* Resume */}
-          <div className="bg-gray-900 rounded-2xl p-6 border border-gray-800">
-            <div className="flex justify-between items-center mb-3">
-              <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest">Resume</label>
-              <button
-                onClick={() => fileInputRef.current?.click()}
-                disabled={importing}
-                className="text-xs text-blue-400 hover:text-blue-300 disabled:opacity-40 transition-colors"
-              >
-                {importing ? 'importing...' : 'Import PDF / DOCX'}
-              </button>
-              <input ref={fileInputRef} type="file" accept=".pdf,.docx" className="hidden" onChange={handleFileImport} />
-            </div>
+          <StepCard
+            n={3}
+            title="Your experience"
+            hint="Paste bullets or import your resume. Nothing gets invented."
+            action={
+              <>
+                <button onClick={() => fileInputRef.current?.click()} disabled={importing} className="btn btn-outline !px-3.5 !py-1.5 text-[13px]">
+                  {importing ? <><Spinner /> Importing</> : <>↑ Import PDF / DOCX</>}
+                </button>
+                <input ref={fileInputRef} type="file" accept=".pdf,.docx" className="hidden" onChange={handleFileImport} />
+              </>
+            }
+          >
             <textarea
-              className="w-full bg-gray-800 rounded-xl p-4 text-sm text-gray-100 resize-none outline-none border border-gray-700 focus:border-blue-500 transition-colors select-text"
-              rows={10}
-              placeholder="Paste your resume bullets here, or import a PDF / DOCX above..."
+              className="field min-h-[220px]"
+              placeholder={'[Acme — Software Engineer]\n• Built a payments API serving 2M requests/day\n• …'}
               value={resumeBullets}
               onChange={e => handleResumeBulletsChange(e.target.value)}
             />
-          </div>
-        </div>
+          </StepCard>
 
-        {/* Company Research Panel */}
-        {companyResearch && (
-          <div className="bg-gray-900 rounded-2xl p-5 border border-gray-800 mb-4">
-            <div className="flex justify-between items-center mb-4">
-              <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest">
-                Talking Points — {companyName}
-              </label>
-              <button onClick={() => setCompanyResearch(null)} className="text-xs text-gray-500 hover:text-gray-400 transition-colors">dismiss</button>
-            </div>
-            <div className="flex flex-col gap-3">
-              {companyResearch.split('\n').filter(l => l.trim()).map((line, i) => {
-                const [fact, usage] = line.replace(/^•\s*/, '').split(' - ');
-                return (
-                  <div key={i} className="flex gap-3">
-                    <span className="text-blue-500 mt-0.5 flex-shrink-0">•</span>
-                    <div>
-                      <span className="text-sm text-gray-100 select-text">{fact?.trim()}</span>
-                      {usage && <span className="text-sm text-gray-500 select-text"> — {usage.trim()}</span>}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Action Bar */}
-        <div className="flex items-center gap-3 mb-3">
-          <div className="flex items-center gap-2.5">
-            <button
-              onClick={() => setShowBullets(!showBullets)}
-              className={`w-10 h-6 rounded-full transition-colors flex-shrink-0 relative ${showBullets ? 'bg-blue-600' : 'bg-gray-700'}`}
-            >
-              <span className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${showBullets ? 'left-5' : 'left-1'}`} />
-            </button>
-            <span className="text-sm text-gray-400">Show tailored bullets</span>
-          </div>
-
-          <div className="flex-1" />
-
-          <button
-            onClick={researchCompany}
-            disabled={researching || !companyName}
-            className="px-4 py-1.5 rounded-lg text-sm font-medium border border-gray-700 text-gray-300 hover:text-white hover:border-gray-600 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-          >
-            {researching ? 'Researching...' : 'Research Company'}
-          </button>
-
-          <div className="flex items-center gap-1 bg-gray-900 rounded-xl p-1 border border-gray-800">
-            <button
-              onClick={() => setOutputType('email')}
-              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-colors ${outputType === 'email' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}
-            >
-              Email
-            </button>
-            <button
-              onClick={() => setOutputType('cover_letter')}
-              className={`px-4 py-1.5 rounded-lg text-sm font-medium transition-colors ${outputType === 'cover_letter' ? 'bg-blue-600 text-white' : 'text-gray-400 hover:text-white'}`}
-            >
-              Cover Letter
-            </button>
-          </div>
-
-          <button
-            onClick={() => setShowSettings(v => !v)}
-            title="Settings"
-            className={`w-9 h-9 rounded-xl flex items-center justify-center text-base transition-colors border ${showSettings ? 'bg-gray-700 border-gray-600 text-white' : 'bg-gray-900 border-gray-800 text-gray-400 hover:text-white hover:border-gray-700'}`}
-          >
-            ⚙
-          </button>
-        </div>
-
-        {/* Settings Panel */}
-        {showSettings && (
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 p-5 mb-3 grid grid-cols-3 gap-5">
-            <div>
-              <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2 block">
-                API Key <span className="text-gray-600 normal-case font-normal tracking-normal">(optional)</span>
-              </label>
-              <input
-                className="w-full bg-gray-800 rounded-xl px-3 py-2 text-sm text-gray-100 outline-none border border-gray-700 focus:border-blue-500 transition-colors font-mono select-text"
-                placeholder="sk-ant-..."
-                type="password"
-                value={apiKey}
-                onChange={e => handleApiKeyChange(e.target.value)}
-              />
-            </div>
-            <div className="flex flex-col justify-center">
-              <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-3 block">Auto-extract Job Info</label>
-              <div className="flex items-center gap-2.5">
-                <button
-                  onClick={() => { const next = !autoExtract; setAutoExtract(next); localStorage.setItem('autoExtract', String(next)); }}
-                  className={`w-10 h-6 rounded-full transition-colors flex-shrink-0 relative ${autoExtract ? 'bg-blue-600' : 'bg-gray-700'}`}
-                >
-                  <span className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-all ${autoExtract ? 'left-5' : 'left-1'}`} />
-                </button>
-                <span className="text-sm text-gray-400">{autoExtract ? 'Enabled' : 'Disabled'}</span>
-              </div>
-            </div>
-            <div className="flex flex-col justify-center">
-              <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-3 block">Min. Match Score</label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={matchThreshold}
-                  onChange={e => handleThresholdChange(Number(e.target.value))}
-                  className="w-16 bg-gray-800 rounded-xl px-3 py-2 text-sm text-gray-100 outline-none border border-gray-700 focus:border-blue-500 transition-colors text-center select-text"
-                />
-                <span className="text-sm text-gray-400">%</span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Run Button */}
-        <button
-          onClick={runAgent}
-          disabled={loading || extracting || !jobDescription}
-          className="w-full py-4 rounded-2xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 disabled:cursor-not-allowed font-semibold text-white transition-colors mb-6"
-        >
-          {loading ? 'Running agent...' : extracting ? 'Detecting job info...' : 'Run Agent'}
-        </button>
-
-        {/* Output */}
-        {(matchScore || email) && (
-          <div className="flex flex-col gap-4">
-            {matchScore && (
-              <div className="bg-gray-900 rounded-2xl p-6 border border-gray-800">
-                <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-4 block">Match Score</label>
-                <div className="flex items-center gap-6">
-                  <div className={`text-5xl font-bold tabular-nums ${scoreColor(matchScore.score)}`}>
-                    {matchScore.score}%
-                  </div>
-                  <p className="text-sm text-gray-300 leading-relaxed select-text">{matchScore.reason}</p>
+          {companyResearch && (
+            <section className="card rise p-6">
+              <div className="mb-4 flex items-center justify-between">
+                <div>
+                  <p className="eyebrow">Talking points</p>
+                  <h3 className="mt-1 font-display text-2xl text-ink">{companyName}</h3>
                 </div>
-                {awaitingProceed && (
-                  <div className="mt-4 pt-4 border-t border-gray-800 flex items-center justify-between">
-                    <p className="text-sm text-yellow-400">Score is below your {matchThreshold}% threshold. Proceed anyway?</p>
-                    <div className="flex gap-3">
-                      <button
-                        onClick={() => continuePipeline(matchScore!, effectiveResume())}
-                        className="px-4 py-1.5 rounded-lg text-sm font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors"
-                      >
-                        Proceed
-                      </button>
-                      <button
-                        onClick={() => setAwaitingProceed(false)}
-                        className="px-4 py-1.5 rounded-lg text-sm font-medium text-gray-400 hover:text-white transition-colors"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                <button onClick={() => setCompanyResearch(null)} className="btn btn-ghost text-xs">Dismiss</button>
+              </div>
+              <ul className="flex flex-col gap-3">
+                {companyResearch.split('\n').filter(l => l.trim()).map((line, i) => {
+                  const [fact, usage] = line.replace(/^•\s*/, '').split(/\s[-—]\s/);
+                  return (
+                    <li key={i} className="flex gap-3 text-sm leading-relaxed">
+                      <span className="mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />
+                      <span className="select-text">
+                        <span className="text-ink">{fact?.trim()}</span>
+                        {usage && <span className="text-muted"> — {usage.trim()}</span>}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+        </div>
+
+        {/* ── Controls + score ──────────────────────────────── */}
+        <aside className="flex flex-col gap-4 lg:sticky lg:top-20">
+          <section className="card p-5">
+            <p className="eyebrow mb-3">Output</p>
+            <div className="segmented w-full">
+              <button className="flex-1" aria-pressed={outputType === 'email'} onClick={() => setOutputType('email')}>Email</button>
+              <button className="flex-1" aria-pressed={outputType === 'cover_letter'} onClick={() => setOutputType('cover_letter')}>Cover letter</button>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-3">
+              <Toggle checked={showBullets} onChange={setShowBullets} label="Tailor resume bullets" />
+              <button
+                onClick={researchCompany}
+                disabled={researching || !companyName}
+                className="btn btn-outline w-full"
+                title={companyName ? `Search the web for ${companyName}` : 'Add a company name first'}
+              >
+                {researching ? <><Spinner /> Researching {companyName}</> : companyResearch ? '↻ Refresh company research' : '⌕ Research the company'}
+              </button>
+            </div>
+
+            <button
+              onClick={runAgent}
+              disabled={loading || extracting || !jobDescription.trim()}
+              className="btn btn-primary mt-5 w-full !py-3 text-[15px]"
+            >
+              {loading ? <><Spinner /> Working on it…</> : extracting ? <><Spinner /> Reading the posting…</> : 'Run agent →'}
+            </button>
+            {!jobDescription.trim() && <p className="mt-2 text-center text-xs text-faint">Paste a job description to start.</p>}
+
+            <div className="mt-4 border-t border-line pt-3">
+              <button onClick={() => setShowSettings(v => !v)} className="flex w-full items-center justify-between text-xs font-medium text-muted hover:text-ink">
+                <span>Settings</span>
+                <span className={`transition-transform ${showSettings ? 'rotate-180' : ''}`}>⌄</span>
+              </button>
+              {showSettings && (
+                <div className="rise mt-4 flex flex-col gap-4">
+                  <Field label="Anthropic API key (optional)">
+                    <input className="field font-mono text-[13px]" placeholder="sk-ant-…" type="password" value={apiKey} onChange={e => handleApiKeyChange(e.target.value)} />
+                  </Field>
+                  <Toggle
+                    checked={autoExtract}
+                    onChange={next => { setAutoExtract(next); localStorage.setItem('autoExtract', String(next)); }}
+                    label="Auto-detect title & company"
+                  />
+                  <Field label={`Ask before drafting below ${matchThreshold}%`}>
+                    <input
+                      type="range" min={0} max={100} step={5} value={matchThreshold}
+                      onChange={e => handleThresholdChange(Number(e.target.value))}
+                      className="w-full accent-[var(--accent)]"
+                    />
+                  </Field>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {matchScore && (
+            <section className="card rise p-5">
+              <div className="flex items-center gap-4">
+                <ScoreRing score={matchScore.score} threshold={matchThreshold} size={84} />
+                <div>
+                  <p className="eyebrow">Match score</p>
+                  <p className={`mt-1 font-display text-2xl ${scoreTone(matchScore.score, matchThreshold).text}`}>
+                    {scoreTone(matchScore.score, matchThreshold).label}
+                  </p>
+                </div>
+              </div>
+              <p className="mt-4 select-text text-sm leading-relaxed text-ink-soft">{matchScore.reason}</p>
+
+              {awaitingProceed && (
+                <div className="mt-4 rounded-xl bg-mid-soft p-3.5">
+                  <p className="text-sm text-mid">Below your {matchThreshold}% bar. Draft anyway?</p>
+                  <div className="mt-3 flex gap-2">
+                    <button onClick={() => continuePipeline(matchScore!, effectiveResume())} className="btn btn-primary !py-1.5 text-[13px]">Draft anyway</button>
+                    <button onClick={() => setAwaitingProceed(false)} className="btn btn-ghost text-[13px]">Skip</button>
                   </div>
-                )}
-                {usedResume && (
-                  <div className="mt-4 pt-3 border-t border-gray-800">
-                    <button
-                      onClick={() => setShowUsedResume(v => !v)}
-                      className="text-xs text-gray-600 hover:text-gray-400 transition-colors"
-                    >
-                      {showUsedResume ? '▲ hide resume sent' : '▼ show resume sent to Claude'}
-                    </button>
-                    {showUsedResume && (
-                      <p className="text-xs text-gray-400 whitespace-pre-wrap select-text mt-3 leading-relaxed">{usedResume}</p>
-                    )}
-                  </div>
+                </div>
+              )}
+
+              {usedResume && (
+                <details className="mt-4 border-t border-line pt-3 text-xs">
+                  <summary className="cursor-pointer text-muted hover:text-ink">Resume text that was scored</summary>
+                  <p className="mt-3 max-h-48 select-text overflow-y-auto whitespace-pre-wrap leading-relaxed text-muted">{usedResume}</p>
+                </details>
+              )}
+            </section>
+          )}
+        </aside>
+      </div>
+
+      {/* ── Generated output ──────────────────────────────────── */}
+      {(loading || email || (showBullets && tailoredBullets)) && !awaitingProceed && (
+        <section className="mt-10 grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+          <article className="card rise p-7 sm:p-10">
+            <div className="mb-6 flex items-center justify-between">
+              <p className="eyebrow">{outputLabel}{companyName ? ` · ${companyName}` : ''}</p>
+              {email && <CopyButton text={email} />}
+            </div>
+            {email ? (
+              <p className="prose-out select-text">{email}</p>
+            ) : (
+              <div className="flex flex-col gap-3" aria-label="Drafting">
+                {[92, 100, 85, 0, 97, 88, 60].map((w, i) =>
+                  w ? <div key={i} className="skeleton h-3.5" style={{ width: `${w}%` }} /> : <div key={i} className="h-2" />
                 )}
               </div>
             )}
+          </article>
 
-            <div className={`grid gap-4 ${showBullets && tailoredBullets ? 'grid-cols-2' : 'grid-cols-1'}`}>
-              {showBullets && tailoredBullets && (
-                <div className="bg-gray-900 rounded-2xl p-6 border border-gray-800">
-                  <div className="flex justify-between items-center mb-3">
-                    <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest">
-                      Tailored Bullets {cached && <span className="ml-2 text-green-400">● cached</span>}
-                    </label>
-                    <button
-                      onClick={() => copyToClipboard(tailoredBullets, 'bullets')}
-                      className={`text-xs transition-colors ${copiedKey === 'bullets' ? 'text-green-400' : 'text-blue-400 hover:text-blue-300'}`}
-                    >
-                      {copiedKey === 'bullets' ? '✓ copied' : 'copy'}
-                    </button>
-                  </div>
-                  <p className="text-sm text-gray-200 whitespace-pre-wrap select-text">{tailoredBullets}</p>
-                </div>
-              )}
-
-              {email && (
-                <div className="bg-gray-900 rounded-2xl p-6 border border-gray-800">
-                  <div className="flex justify-between items-center mb-3">
-                    <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest">
-                      {outputType === 'cover_letter' ? 'Cover Letter' : 'Outreach Email'}
-                    </label>
-                    <button
-                      onClick={() => copyToClipboard(email, 'email')}
-                      className={`text-xs transition-colors ${copiedKey === 'email' ? 'text-green-400' : 'text-blue-400 hover:text-blue-300'}`}
-                    >
-                      {copiedKey === 'email' ? '✓ copied' : 'copy'}
-                    </button>
-                  </div>
-                  <p className="text-sm text-gray-200 whitespace-pre-wrap select-text">{email}</p>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* History */}
-        {history.length > 0 && (
-          <div className="mt-10">
-            <div className="flex justify-between items-center mb-4">
-              <div className="flex items-center gap-3">
-                <h2 className="text-lg font-semibold text-white">History</h2>
-                <span className="text-xs text-gray-500">{history.length} run{history.length !== 1 ? 's' : ''}</span>
+          {showBullets && (tailoredBullets || loading) && (
+            <aside className="card rise h-fit p-6">
+              <div className="mb-4 flex items-center justify-between">
+                <p className="eyebrow">
+                  Tailored bullets {cached && tailoredBullets && <span className="ml-1 normal-case tracking-normal text-good">· cached</span>}
+                </p>
+                {tailoredBullets && <CopyButton text={tailoredBullets} />}
               </div>
-              <button onClick={clearHistory} className="text-xs text-gray-500 hover:text-red-400 transition-colors">Clear all</button>
+              {tailoredBullets ? (
+                <BulletList text={tailoredBullets} />
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  {[100, 90, 95, 80].map((w, i) => <div key={i} className="skeleton h-3" style={{ width: `${w}%` }} />)}
+                </div>
+              )}
+            </aside>
+          )}
+        </section>
+      )}
+
+      {/* ── History ───────────────────────────────────────────── */}
+      {history.length > 0 && (
+        <section className="mt-16">
+          <div className="mb-4 flex items-end justify-between">
+            <div>
+              <p className="eyebrow">History</p>
+              <h2 className="mt-1 flex items-center gap-3 font-display text-3xl text-ink">
+                Past applications
+                <span className="chip font-sans text-xs">{history.length}</span>
+              </h2>
             </div>
-            <div className="flex flex-col gap-3">
-              {history.slice(historyPage * HISTORY_PAGE_SIZE, (historyPage + 1) * HISTORY_PAGE_SIZE).map(entry => (
-                <div key={entry.id} className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden">
+            <button onClick={clearHistory} className="btn btn-ghost text-xs hover:!text-low">Clear all</button>
+          </div>
+
+          <div className="card divide-y divide-line overflow-hidden">
+            {history.slice(historyPage * HISTORY_PAGE_SIZE, (historyPage + 1) * HISTORY_PAGE_SIZE).map(entry => {
+              const open = expandedHistory === entry.id;
+              return (
+                <div key={entry.id}>
                   <button
-                    className="w-full flex items-center justify-between px-6 py-4 text-left hover:bg-gray-800 transition-colors select-none"
-                    onClick={() => setExpandedHistory(expandedHistory === entry.id ? null : entry.id)}
+                    className="flex w-full items-center gap-4 px-5 py-4 text-left transition-colors hover:bg-sunk"
+                    onClick={() => setExpandedHistory(open ? null : entry.id)}
+                    aria-expanded={open}
                   >
-                    <div className="min-w-0">
-                      <span className="font-medium text-white">{entry.jobTitle}</span>
-                      {entry.company && <span className="ml-2 text-sm text-gray-400">at {entry.company}</span>}
-                      <span className="ml-3 text-xs text-gray-500">{entry.date}</span>
-                      <span className="ml-3 text-xs text-gray-500 capitalize">{entry.outputType.replace('_', ' ')}</span>
+                    <ScoreBadge score={entry.score} threshold={matchThreshold} />
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-medium text-ink">
+                        {entry.jobTitle}
+                        {entry.company && <span className="font-normal text-muted"> at {entry.company}</span>}
+                      </p>
+                      <p className="mt-0.5 text-xs text-faint">
+                        {entry.date} · {entry.outputType === 'cover_letter' ? 'Cover letter' : 'Email'}
+                      </p>
                     </div>
-                    <div className="flex items-center gap-3 flex-shrink-0 ml-4">
-                      <span className={`text-sm font-bold tabular-nums ${scoreColor(entry.score)}`}>
-                        {entry.score}%
-                      </span>
-                      <span className="text-gray-600 text-xs">{expandedHistory === entry.id ? '▲' : '▼'}</span>
-                    </div>
+                    <span className={`text-muted transition-transform ${open ? 'rotate-180' : ''}`}>⌄</span>
                   </button>
-                  {expandedHistory === entry.id && (
-                    <div className="px-6 pb-6 border-t border-gray-800 flex flex-col gap-5">
-                      <p className="text-xs text-gray-400 mt-4 leading-relaxed">{entry.reason}</p>
 
-                      {entry.companyResearch && (
-                        <div>
-                          <div className="flex justify-between items-center mb-2">
-                            <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest">Company Research</label>
-                            <button
-                              onClick={() => copyToClipboard(entry.companyResearch!, `research-${entry.id}`)}
-                              className={`text-xs transition-colors ${copiedKey === `research-${entry.id}` ? 'text-green-400' : 'text-blue-400 hover:text-blue-300'}`}
-                            >
-                              {copiedKey === `research-${entry.id}` ? '✓ copied' : 'copy'}
-                            </button>
-                          </div>
-                          <p className="text-sm text-gray-300 leading-relaxed select-text">{entry.companyResearch}</p>
-                        </div>
-                      )}
-
-                      {entry.tailoredBullets && (
-                        <div>
-                          <div className="flex justify-between items-center mb-2">
-                            <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest">Tailored Bullets</label>
-                            <button
-                              onClick={() => copyToClipboard(entry.tailoredBullets, `bullets-${entry.id}`)}
-                              className={`text-xs transition-colors ${copiedKey === `bullets-${entry.id}` ? 'text-green-400' : 'text-blue-400 hover:text-blue-300'}`}
-                            >
-                              {copiedKey === `bullets-${entry.id}` ? '✓ copied' : 'copy'}
-                            </button>
-                          </div>
-                          <p className="text-sm text-gray-300 whitespace-pre-wrap select-text">{entry.tailoredBullets}</p>
-                        </div>
-                      )}
-
-                      <div>
-                        <div className="flex justify-between items-center mb-2">
-                          <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest">
-                            {entry.outputType === 'cover_letter' ? 'Cover Letter' : 'Outreach Email'}
-                          </label>
-                          <button
-                            onClick={() => copyToClipboard(entry.email, `email-${entry.id}`)}
-                            className={`text-xs transition-colors ${copiedKey === `email-${entry.id}` ? 'text-green-400' : 'text-blue-400 hover:text-blue-300'}`}
-                          >
-                            {copiedKey === `email-${entry.id}` ? '✓ copied' : 'copy'}
-                          </button>
-                        </div>
-                        <p className="text-sm text-gray-200 whitespace-pre-wrap select-text">{entry.email}</p>
-                      </div>
-
+                  {open && (
+                    <div className="rise grid gap-6 bg-sunk/60 px-5 pb-6 pt-2 sm:pl-[76px]">
+                      <p className="text-sm leading-relaxed text-ink-soft">{entry.reason}</p>
+                      <HistoryBlock title={entry.outputType === 'cover_letter' ? 'Cover letter' : 'Outreach email'} text={entry.email} />
+                      {entry.tailoredBullets && <HistoryBlock title="Tailored bullets" text={entry.tailoredBullets} />}
+                      {entry.companyResearch && <HistoryBlock title="Company research" text={entry.companyResearch} />}
                       {entry.jobDescription && (
-                        <div>
-                          <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-2 block">Job Description</label>
-                          <p className="text-xs text-gray-500 whitespace-pre-wrap max-h-40 overflow-y-auto leading-relaxed">{entry.jobDescription}</p>
-                        </div>
+                        <details className="text-xs">
+                          <summary className="cursor-pointer text-muted hover:text-ink">Job description</summary>
+                          <p className="mt-2 max-h-48 overflow-y-auto whitespace-pre-wrap leading-relaxed text-muted">{entry.jobDescription}</p>
+                        </details>
                       )}
                     </div>
                   )}
                 </div>
-              ))}
-            </div>
-            {history.length > HISTORY_PAGE_SIZE && (
-              <div className="flex items-center justify-between mt-4">
-                <button
-                  onClick={() => setHistoryPage(p => Math.max(0, p - 1))}
-                  disabled={historyPage === 0}
-                  className="px-4 py-2 text-sm text-gray-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                >
-                  ← Prev
-                </button>
-                <span className="text-xs text-gray-500">
-                  {historyPage * HISTORY_PAGE_SIZE + 1}–{Math.min((historyPage + 1) * HISTORY_PAGE_SIZE, history.length)} of {history.length}
-                </span>
-                <button
-                  onClick={() => setHistoryPage(p => p + 1)}
-                  disabled={(historyPage + 1) * HISTORY_PAGE_SIZE >= history.length}
-                  className="px-4 py-2 text-sm text-gray-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
-                >
-                  Next →
-                </button>
-              </div>
-            )}
+              );
+            })}
           </div>
-        )}
 
-      </div>
+          {pageCount > 1 && (
+            <div className="mt-4 flex items-center justify-between">
+              <button onClick={() => setHistoryPage(p => Math.max(0, p - 1))} disabled={historyPage === 0} className="btn btn-ghost">← Newer</button>
+              <span className="text-xs text-faint">Page {historyPage + 1} of {pageCount}</span>
+              <button onClick={() => setHistoryPage(p => p + 1)} disabled={historyPage + 1 >= pageCount} className="btn btn-ghost">Older →</button>
+            </div>
+          )}
+        </section>
+      )}
     </main>
+  );
+}
+
+const JOB_AREAS = [
+  'Software Engineering', 'Product Management', 'Data Science', 'Design',
+  'DevOps', 'Marketing', 'Sales', 'Finance',
+];
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="text-xs font-medium text-muted">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function StepCard({
+  n, title, hint, action, children,
+}: {
+  n: number; title: string; hint?: string; action?: React.ReactNode; children: React.ReactNode;
+}) {
+  return (
+    <section className="card p-6">
+      <div className="mb-4 flex items-start justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 grid h-6 w-6 shrink-0 place-items-center rounded-full bg-accent-soft font-mono text-xs font-semibold text-accent">
+            {n}
+          </span>
+          <div>
+            <h2 className="text-[15px] font-semibold text-ink">{title}</h2>
+            {hint && <p className="mt-0.5 text-[13px] text-muted">{hint}</p>}
+          </div>
+        </div>
+        {action && <div className="flex shrink-0 items-center gap-2">{action}</div>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/** Renders "[Company — Role] did a thing" lines with the source as a small label. */
+function BulletList({ text }: { text: string }) {
+  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  return (
+    <ul className="flex select-text flex-col gap-3.5">
+      {lines.map((line, i) => {
+        const m = line.replace(/^[•\-*]\s*/, '').match(/^\[([^\]]+)\]\s*[•\-*]?\s*(.*)$/);
+        return (
+          <li key={i} className="text-[13.5px] leading-relaxed text-ink-soft">
+            {m ? (
+              <>
+                <span className="mb-1 block text-[11px] font-medium uppercase tracking-wider text-accent">{m[1]}</span>
+                {m[2]}
+              </>
+            ) : (
+              line.replace(/^[•\-*]\s*/, '')
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function HistoryBlock({ title, text }: { title: string; text: string }) {
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <p className="eyebrow">{title}</p>
+        <CopyButton text={text} />
+      </div>
+      <p className="select-text whitespace-pre-wrap text-sm leading-relaxed text-ink-soft">{text}</p>
+    </div>
   );
 }

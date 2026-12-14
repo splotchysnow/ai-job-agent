@@ -4,6 +4,7 @@ import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { apiFetch, errorMessage } from '@/lib/api';
+import { ErrorBanner, PageHeader, ScoreRing, Spinner } from '@/components/ui';
 
 type Session = {
   id: string;
@@ -49,7 +50,7 @@ function JobMatchContent() {
   const [resumeHash, setResumeHash] = useState<string | null>(null);
 
   useEffect(() => {
-    const saved = localStorage.getItem('resume');
+    const saved = localStorage.getItem('resume') || localStorage.getItem('resumeBullets');
     if (saved) setResume(saved);
 
     loadSessions(params.get('session_id') ?? undefined);
@@ -115,198 +116,186 @@ function JobMatchContent() {
     }
   }
 
-  function scoreColor(s: number) {
-    if (s >= 75) return 'text-green-400';
-    if (s >= 55) return 'text-yellow-400';
-    return 'text-red-400';
-  }
-
-  function scoreBg(s: number) {
-    if (s >= 75) return 'bg-green-900/40 border-green-700/50';
-    if (s >= 55) return 'bg-yellow-900/40 border-yellow-700/50';
-    return 'bg-red-900/40 border-red-700/50';
-  }
-
   const visible = jobs.filter(j => j.score >= minScore);
+  const strong = jobs.filter(j => j.score >= 75).length;
 
   return (
-    <main className="min-h-screen bg-gray-950 text-white p-8 select-none">
-      <div className="max-w-5xl mx-auto">
+    <main className="mx-auto max-w-6xl px-5 pb-16 pt-12 sm:px-8">
+      <PageHeader
+        eyebrow="Match"
+        title={<>Find the <em className="text-accent">right</em> ones.</>}
+        subtitle="Pick a search session and score every job in it against your resume. Strong matches rise to the top."
+      />
 
-        {/* Header */}
-        <div className="mb-8 flex items-start justify-between">
-          <div>
-            <h1 className="text-3xl font-bold text-white">Match Resume</h1>
-            <p className="text-gray-500 mt-1 text-sm">Select a session, paste your resume, and score every job.</p>
+      {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
+
+      <div className="grid items-stretch gap-6 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
+        {/* ── Session picker ──────────────────────────────── */}
+        <section className="card flex flex-col overflow-hidden">
+          <div className="border-b border-line px-6 py-4">
+            <p className="eyebrow">1 · Session</p>
           </div>
-          <Link href="/job-fetch" className="text-sm text-gray-400 hover:text-white transition-colors mt-1">
-            ← Fetch Jobs
-          </Link>
-        </div>
-
-        {/* Error banner */}
-        {error && (
-          <div className="mb-4 bg-red-900/40 border border-red-700/50 rounded-xl px-4 py-3 text-sm text-red-300 flex items-center justify-between">
-            <span>{error}</span>
-            <button onClick={() => setError(null)} className="text-red-400 hover:text-white ml-4">✕</button>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
-          {/* Session picker */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden flex flex-col">
-            <div className="px-5 py-4 border-b border-gray-800">
-              <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest">Select Session</p>
+          {sessions.length === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+              <p className="font-display text-2xl text-ink">No sessions yet</p>
+              <p className="mt-1 text-sm text-muted">
+                <Link href="/job-fetch" className="link">Fetch some jobs</Link> first.
+              </p>
             </div>
-            {sessions.length === 0 ? (
-              <div className="px-5 py-8 text-center text-gray-600 text-sm flex-1">
-                No completed sessions yet.{' '}
-                <Link href="/job-fetch" className="text-blue-400 hover:text-blue-300">Fetch jobs first.</Link>
-              </div>
-            ) : (
-              <div className="divide-y divide-gray-800 flex-1 overflow-y-auto max-h-64">
-                {sessions.map(s => (
-                  <button
-                    key={s.id}
-                    onClick={() => { setSelectedSession(s); setJobs([]); setLastMatched(null); setResumeHash(null); }}
-                    className={`w-full px-5 py-3 text-left transition-colors flex items-center justify-between gap-3 ${selectedSession?.id === s.id ? 'bg-violet-900/30 border-l-2 border-violet-500' : 'hover:bg-gray-800/50'}`}
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm text-white truncate">{s.name}</p>
-                      <p className="text-xs text-gray-500 mt-0.5">{new Date(s.created_at).toLocaleDateString()}</p>
-                    </div>
-                    <span className="text-xs text-gray-400 flex-shrink-0">{s.job_count} jobs</span>
-                  </button>
-                ))}
-              </div>
-            )}
+          ) : (
+            <ul className="max-h-[320px] flex-1 divide-y divide-line overflow-y-auto">
+              {sessions.map(s => {
+                const active = selectedSession?.id === s.id;
+                return (
+                  <li key={s.id}>
+                    <button
+                      onClick={() => { setSelectedSession(s); setJobs([]); setLastMatched(null); setResumeHash(null); }}
+                      aria-pressed={active}
+                      className={`flex w-full items-center gap-3 px-6 py-3.5 text-left transition-colors ${active ? 'bg-accent-soft' : 'hover:bg-sunk'}`}
+                    >
+                      <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-full border ${active ? 'border-accent bg-accent' : 'border-line-strong'}`}>
+                        {active && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-sm font-medium text-ink">{s.name}</p>
+                        <p className="mt-0.5 text-xs text-faint">{new Date(s.created_at).toLocaleDateString()}</p>
+                      </div>
+                      <span className="chip">{s.job_count} jobs</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </section>
+
+        {/* ── Resume ──────────────────────────────────────── */}
+        <section className="card flex flex-col p-6">
+          <div className="mb-3 flex items-center justify-between">
+            <p className="eyebrow">2 · Resume</p>
+            {resume && <span className="font-mono text-xs text-faint">{resume.length.toLocaleString()} chars</span>}
           </div>
-
-          {/* Resume textarea */}
-          <div className="bg-gray-900 rounded-2xl border border-gray-800 flex flex-col">
-            <div className="px-5 py-4 border-b border-gray-800 flex items-center justify-between">
-              <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest">Your Resume</p>
-              {resume && <span className="text-xs text-gray-600">{resume.length} chars</span>}
-            </div>
-            <textarea
-              value={resume}
-              onChange={e => setResume(e.target.value)}
-              placeholder="Paste your resume text here…"
-              className="flex-1 bg-transparent px-5 py-4 text-sm text-gray-300 placeholder-gray-600 resize-none focus:outline-none min-h-[200px] select-text"
-            />
-          </div>
-        </div>
-
-        {/* Match controls */}
-        <div className="bg-gray-900 rounded-2xl p-5 border border-gray-800 mb-6">
-          <div className="flex items-center gap-4 flex-wrap">
-            <button
-              onClick={runMatch}
-              disabled={matchLoading || resultsLoading || !selectedSession || !resume.trim()}
-              className="bg-violet-600 hover:bg-violet-500 disabled:bg-violet-900 disabled:text-violet-400 text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition-colors"
-            >
-              {matchLoading ? 'Scoring…' : resultsLoading ? 'Loading…' : 'Match My Resume'}
-            </button>
-
-            {resumeHash && selectedSession && !matchLoading && (
-              <button
-                onClick={() => loadResults(resumeHash, selectedSession.id)}
-                disabled={resultsLoading}
-                className="text-xs text-gray-400 hover:text-white transition-colors"
-              >
-                ↻ Refresh results
-              </button>
-            )}
-
-            <div className="text-xs text-gray-600">
+          <textarea
+            value={resume}
+            onChange={e => setResume(e.target.value)}
+            placeholder="Paste your resume text here…"
+            className="field min-h-[200px] flex-1"
+          />
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-muted">
               {selectedSession
                 ? lastMatched
-                  ? <>Matched <span className="text-gray-400">{lastMatched}</span> · <span className="text-gray-500">{selectedSession.name}</span></>
-                  : <>Ready to score <span className="text-gray-400">{selectedSession.job_count} jobs</span> from <span className="text-gray-500">{selectedSession.name}</span></>
-                : 'Select a session above.'}
+                  ? <>Matched {lastMatched}</>
+                  : <>Ready to score <span className="font-medium text-ink">{selectedSession.job_count} jobs</span></>
+                : 'Select a session first.'}
+            </p>
+            <div className="flex items-center gap-2">
+              {resumeHash && selectedSession && !matchLoading && (
+                <button onClick={() => loadResults(resumeHash, selectedSession.id)} disabled={resultsLoading} className="btn btn-ghost text-xs">
+                  ↻ Refresh
+                </button>
+              )}
+              <button
+                onClick={runMatch}
+                disabled={matchLoading || resultsLoading || !selectedSession || !resume.trim()}
+                className="btn btn-primary !px-6 !py-2.5"
+              >
+                {matchLoading ? <><Spinner /> Scoring…</> : resultsLoading ? <><Spinner /> Loading…</> : 'Score jobs →'}
+              </button>
             </div>
           </div>
-        </div>
+        </section>
+      </div>
 
-        {/* Score filter */}
+      {/* ── Results ─────────────────────────────────────────── */}
+      <section className="mt-12">
         {jobs.length > 0 && (
-          <div className="bg-gray-900 rounded-2xl p-4 border border-gray-800 mb-6 flex flex-wrap items-center gap-6">
-            <div className="flex items-center gap-3 flex-1 min-w-[200px]">
-              <label className="text-xs font-semibold text-gray-400 uppercase tracking-widest whitespace-nowrap">
-                Min Score: <span className="text-white">{minScore}</span>
-              </label>
+          <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+            <div>
+              <p className="eyebrow">Results</p>
+              <h2 className="mt-1 font-display text-3xl text-ink">
+                <span className="text-good">{strong}</span> strong match{strong !== 1 ? 'es' : ''}
+                <span className="text-faint"> of {jobs.length}</span>
+              </h2>
+            </div>
+            <div className="flex min-w-[260px] items-center gap-3">
+              <span className="whitespace-nowrap text-xs text-muted">Min score <span className="font-mono text-ink">{minScore}</span></span>
               <input
-                type="range" min={0} max={100} value={minScore}
+                type="range" min={0} max={100} step={5} value={minScore}
                 onChange={e => setMinScore(Number(e.target.value))}
-                className="flex-1 accent-violet-500"
+                className="flex-1 accent-[var(--accent)]"
               />
             </div>
-            <span className="text-xs text-gray-500">{visible.length} of {jobs.length} jobs shown</span>
           </div>
         )}
 
-        {/* Empty state */}
-        {visible.length === 0 && !matchLoading && !resultsLoading && (
-          <div className="text-center py-24 text-gray-600 text-sm">
-            {jobs.length > 0
-              ? `All ${jobs.length} jobs are below the ${minScore} score threshold. Lower the slider.`
-              : 'Select a session and click "Match My Resume" to score jobs.'}
-          </div>
-        )}
-
-        {/* Job list */}
-        <div className="flex flex-col gap-4">
-          {visible.map(job => (
-            <div key={job.id} className="bg-gray-900 rounded-2xl border border-gray-800 overflow-hidden">
-              <div className="p-5 flex items-start gap-4">
-                <div className={`flex-shrink-0 flex flex-col items-center justify-center w-16 h-16 rounded-xl border text-center ${scoreBg(job.score)}`}>
-                  <span className={`text-xl font-bold leading-none ${scoreColor(job.score)}`}>{job.score}</span>
-                  <span className="text-[10px] text-gray-400 mt-0.5">match</span>
-                </div>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h2 className="text-base font-semibold text-white truncate">{job.title}</h2>
-                    {job.salary && (
-                      <span className="text-xs text-gray-400 bg-gray-800 px-2 py-0.5 rounded-lg">{job.salary}</span>
-                    )}
-                  </div>
-                  <p className="text-sm text-gray-400 mt-0.5">
-                    {[job.company, job.location, formatPosted(job.posted_at)]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </p>
-                </div>
-
-                <div className="flex-shrink-0 flex flex-col items-end gap-2">
-                  <a
-                    href={job.url} target="_blank" rel="noopener noreferrer"
-                    className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold px-4 py-2 rounded-lg transition-colors"
-                  >
-                    Apply
-                  </a>
-                  <button
-                    onClick={() => setExpanded(expanded === job.id ? null : job.id)}
-                    className="text-xs text-gray-500 hover:text-gray-300 transition-colors"
-                  >
-                    {expanded === job.id ? 'Hide details' : 'Show details'}
-                  </button>
+        {(matchLoading || resultsLoading) && jobs.length === 0 && (
+          <div className="card divide-y divide-line">
+            {[0, 1, 2].map(i => (
+              <div key={i} className="flex items-center gap-4 p-5">
+                <div className="skeleton h-12 w-12 !rounded-full" />
+                <div className="flex flex-1 flex-col gap-2">
+                  <div className="skeleton h-4 w-1/2" />
+                  <div className="skeleton h-3 w-1/3" />
                 </div>
               </div>
+            ))}
+          </div>
+        )}
 
-              {expanded === job.id && (
-                <div className="border-t border-gray-800 px-5 py-4">
-                  <p className="text-xs font-semibold text-gray-400 uppercase tracking-widest mb-3">Job Description</p>
-                  <pre className="text-sm text-gray-300 whitespace-pre-wrap leading-relaxed select-text font-sans">
-                    {job.description}
-                  </pre>
+        {visible.length === 0 && !matchLoading && !resultsLoading && (
+          <div className="rounded-2xl border border-dashed border-line-strong px-6 py-16 text-center">
+            <p className="font-display text-2xl text-ink">
+              {jobs.length > 0 ? 'Nothing above the bar' : 'No scores yet'}
+            </p>
+            <p className="mt-1 text-sm text-muted">
+              {jobs.length > 0
+                ? `All ${jobs.length} jobs scored below ${minScore}. Lower the slider to see them.`
+                : 'Pick a session, add your resume, and hit Score jobs.'}
+            </p>
+          </div>
+        )}
+
+        {visible.length > 0 && (
+          <div className="card divide-y divide-line overflow-hidden">
+            {visible.map(job => {
+              const open = expanded === job.id;
+              return (
+                <div key={job.id} className="rise">
+                  <div className="flex items-center gap-4 p-5">
+                    <ScoreRing score={job.score} threshold={75} size={52} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="truncate text-[15px] font-semibold text-ink">{job.title}</h3>
+                        {job.salary && <span className="chip">{job.salary}</span>}
+                      </div>
+                      <p className="mt-0.5 truncate text-sm text-muted">
+                        {[job.company, job.location, formatPosted(job.posted_at)].filter(Boolean).join(' · ')}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button onClick={() => setExpanded(open ? null : job.id)} className="btn btn-ghost text-xs" aria-expanded={open}>
+                        {open ? 'Hide' : 'Details'}
+                      </button>
+                      <a href={job.url} target="_blank" rel="noopener noreferrer" className="btn btn-accent !px-4 !py-1.5 text-[13px]">
+                        Apply ↗
+                      </a>
+                    </div>
+                  </div>
+                  {open && (
+                    <div className="rise border-t border-line bg-sunk/60 px-5 py-5 sm:pl-[88px]">
+                      <p className="eyebrow mb-2">Job description</p>
+                      <p className="max-h-[420px] select-text overflow-y-auto whitespace-pre-wrap text-sm leading-relaxed text-ink-soft">
+                        {job.description}
+                      </p>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
-          ))}
-        </div>
-
-      </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
     </main>
   );
 }
