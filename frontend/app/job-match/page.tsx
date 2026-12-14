@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, Suspense } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { apiFetch, errorMessage } from '@/lib/api';
 import { ErrorBanner, PageHeader, ScoreRing, Spinner } from '@/components/ui';
@@ -35,6 +35,17 @@ function formatPosted(postedAt: string | null): string | null {
 
 function JobMatchContent() {
   const params = useSearchParams();
+  const router = useRouter();
+
+  // Hand a job to the Compose page so the user doesn't have to copy/paste it.
+  function draftFor(job: Job) {
+    sessionStorage.setItem('composeJob', JSON.stringify({
+      description: job.description,
+      title: job.title,
+      company: job.company,
+    }));
+    router.push('/');
+  }
 
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
@@ -154,7 +165,7 @@ function JobMatchContent() {
                       className={`flex w-full items-center gap-3 px-6 py-3.5 text-left transition-colors ${active ? 'bg-accent-soft' : 'hover:bg-sunk'}`}
                     >
                       <span className={`grid h-4 w-4 shrink-0 place-items-center rounded-full border ${active ? 'border-accent bg-accent' : 'border-line-strong'}`}>
-                        {active && <span className="h-1.5 w-1.5 rounded-full bg-white" />}
+                        {active && <span className="h-1.5 w-1.5 rounded-full bg-paper" />}
                       </span>
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-sm font-medium text-ink">{s.name}</p>
@@ -276,6 +287,9 @@ function JobMatchContent() {
                     <div className="flex shrink-0 items-center gap-1">
                       <button onClick={() => setExpanded(open ? null : job.id)} className="btn btn-ghost text-xs" aria-expanded={open}>
                         {open ? 'Hide' : 'Details'}
+                      </button>
+                      <button onClick={() => draftFor(job)} className="btn btn-outline !px-3.5 !py-1.5 text-[13px]" title="Open in Compose with this job filled in">
+                        Draft email
                       </button>
                       <a href={job.url} target="_blank" rel="noopener noreferrer" className="btn btn-accent !px-4 !py-1.5 text-[13px]">
                         Apply ↗

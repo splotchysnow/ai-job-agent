@@ -33,6 +33,7 @@ export default function JobFetchPage() {
   const [sessionName, setSessionName] = useState('');
 
   const [fetchStatus, setFetchStatus] = useState<FetchStatus | null>(null);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [fetchLoading, setFetchLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,7 +64,7 @@ export default function JobFetchPage() {
     setFetchStatus(null);
     setError(null);
     try {
-      const { task_id } = await apiFetch<{ task_id: string }>('/jobs/fetch', {
+      const { task_id, session_id } = await apiFetch<{ task_id: string; session_id: string }>('/jobs/fetch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -75,6 +76,7 @@ export default function JobFetchPage() {
           name: sessionName,
         }),
       });
+      setActiveSessionId(session_id);
       pollStatus(task_id);
     } catch (e) {
       setError(`Fetch failed: ${errorMessage(e)}`);
@@ -211,6 +213,11 @@ export default function JobFetchPage() {
                   style={{ width: `${fetchProgress}%` }}
                 />
               </div>
+              {fetchStatus.status === 'done' && fetchStatus.fetched > 0 && activeSessionId && (
+                <Link href={`/job-match?session_id=${activeSessionId}`} className="btn btn-accent mt-4 w-full">
+                  Match these {fetchStatus.fetched} jobs against your resume →
+                </Link>
+              )}
             </div>
           )}
         </section>

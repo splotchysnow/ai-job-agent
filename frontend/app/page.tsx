@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import Link from 'next/link';
 import { apiFetch, errorMessage } from '@/lib/api';
 import { CopyButton, ErrorBanner, PageHeader, ScoreBadge, ScoreRing, Spinner, Toggle, scoreTone } from '@/components/ui';
 
@@ -44,6 +45,7 @@ export default function Home() {
   const [usedResume, setUsedResume] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fromMatch, setFromMatch] = useState(false);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [expandedHistory, setExpandedHistory] = useState<string | null>(null);
   const [historyPage, setHistoryPage] = useState(0);
@@ -51,6 +53,23 @@ export default function Home() {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    // A job sent over from the Match page ("Draft email").
+    const handoff = sessionStorage.getItem('composeJob');
+    if (handoff) {
+      sessionStorage.removeItem('composeJob');
+      try {
+        const job = JSON.parse(handoff) as { description?: string; title?: string; company?: string };
+        if (job.description) setJobDescription(job.description);
+        if (job.title) setJobTitle(job.title);
+        if (job.company) {
+          setCompanyName(job.company);
+          setCompanyResearch(localStorage.getItem(`research:${job.company.toLowerCase().trim()}`));
+        }
+        setFromMatch(true);
+      } catch {
+        // ignore malformed handoff
+      }
+    }
     setFirstName(localStorage.getItem('firstName') || '');
     setLastName(localStorage.getItem('lastName') || '');
     setJobArea(localStorage.getItem('jobArea') || 'Software Engineering');
@@ -321,6 +340,13 @@ export default function Home() {
 
       {error && <ErrorBanner message={error} onClose={() => setError(null)} />}
 
+      {fromMatch && (
+        <div className="rise mb-6 flex items-center justify-between gap-4 rounded-2xl border border-accent/25 bg-accent-soft px-4 py-3 text-sm text-accent">
+          <span>Loaded <b>{jobTitle || 'the job'}</b>{companyName ? <> at <b>{companyName}</b></> : null} from your matches. Hit Run agent when ready.</span>
+          <Link href="/job-match" className="shrink-0 font-medium underline-offset-2 hover:underline">← Back to matches</Link>
+        </div>
+      )}
+
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
         {/* ── Inputs ─────────────────────────────────────────── */}
         <div className="flex flex-col gap-6">
@@ -439,7 +465,11 @@ export default function Home() {
             >
               {loading ? <><Spinner /> Working on it…</> : extracting ? <><Spinner /> Reading the posting…</> : 'Run agent →'}
             </button>
-            {!jobDescription.trim() && <p className="mt-2 text-center text-xs text-faint">Paste a job description to start.</p>}
+            {!jobDescription.trim() && (
+              <p className="mt-2 text-center text-xs text-faint">
+                Paste a job description, or <Link href="/job-fetch" className="link">find jobs</Link> first.
+              </p>
+            )}
 
             <div className="mt-4 border-t border-line pt-3">
               <button onClick={() => setShowSettings(v => !v)} className="flex w-full items-center justify-between text-xs font-medium text-muted hover:text-ink">

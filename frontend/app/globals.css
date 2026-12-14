@@ -1,26 +1,27 @@
 @import "tailwindcss";
 
 /* ── Design tokens ─────────────────────────────────────────────────────────
-   Warm "paper & ink" palette. Surfaces are near-white on a cream page,
-   text is a warm near-black, and one forest-green accent marks what matters. */
+   Warm dark palette: charcoal surfaces with a slight brown undertone, soft
+   off-white text, and one mint-green accent marking what matters. */
 :root {
-  --paper: #f5f2ec;
-  --surface: #fffefb;
-  --surface-sunk: #f9f7f2;
-  --line: #e6e0d4;
-  --line-strong: #d6cebf;
-  --ink: #1d1b18;
-  --ink-soft: #4a4640;
-  --muted: #7a7368;
-  --faint: #a59e92;
-  --accent: #2d5a4a;
-  --accent-soft: #e4ede8;
-  --good: #2f7a4d;
-  --good-soft: #e3f1e8;
-  --mid: #a86a12;
-  --mid-soft: #f8eedb;
-  --low: #b8461f;
-  --low-soft: #f8e6df;
+  color-scheme: dark;
+  --paper: #11100f;
+  --surface: #1a1917;
+  --surface-sunk: #141312;
+  --line: #2a2825;
+  --line-strong: #3b3834;
+  --ink: #eeeae3;
+  --ink-soft: #c8c2b8;
+  --muted: #958e83;
+  --faint: #6c665d;
+  --accent: #7cc4a3;
+  --accent-soft: rgba(124, 196, 163, 0.13);
+  --good: #79c99f;
+  --good-soft: rgba(121, 201, 159, 0.13);
+  --mid: #e2b45a;
+  --mid-soft: rgba(226, 180, 90, 0.13);
+  --low: #f08c6c;
+  --low-soft: rgba(240, 140, 108, 0.12);
 }
 
 @theme inline {
@@ -64,7 +65,7 @@ body {
     background: var(--surface);
     border: 1px solid var(--line);
     border-radius: 18px;
-    box-shadow: 0 1px 0 rgba(29, 27, 24, 0.03), 0 8px 24px -16px rgba(29, 27, 24, 0.12);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 12px 32px -18px rgba(0, 0, 0, 0.6);
   }
 
   .eyebrow {
@@ -103,7 +104,7 @@ body {
   }
   select.field {
     appearance: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237a7368' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23958e83' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
     background-position: right 14px center;
     padding-right: 36px;
@@ -133,14 +134,15 @@ body {
     color: var(--paper);
   }
   .btn-primary:hover:not(:disabled) {
-    background: #000;
+    background: #fff;
   }
   .btn-accent {
     background: var(--accent);
-    color: #fff;
+    color: var(--paper);
+    font-weight: 600;
   }
   .btn-accent:hover:not(:disabled) {
-    background: #234a3c;
+    background: #98d6b9;
   }
   .btn-outline {
     border: 1px solid var(--line-strong);
@@ -179,7 +181,7 @@ body {
   .segmented > button[aria-pressed="true"] {
     background: var(--surface);
     color: var(--ink);
-    box-shadow: 0 1px 2px rgba(29, 27, 24, 0.12);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--line-strong);
   }
 
   .chip {
