@@ -27,12 +27,14 @@ app.dependency_overrides[get_client] = lambda: _anthropic_mock
 @pytest.fixture(autouse=True)
 def reset_mocks():
     """Reset both mocks to clean defaults before every test."""
-    _redis_mock.reset_mock()
+    # reset_mock() keeps side effects by default, so a test that simulates a
+    # Redis outage would otherwise leak into every test after it.
+    _redis_mock.reset_mock(return_value=True, side_effect=True)
     _redis_mock.incr.return_value = 1
     _redis_mock.get.return_value = None
     _redis_mock.setex.return_value = True
     _redis_mock.expire.return_value = True
-    _anthropic_mock.reset_mock()
+    _anthropic_mock.reset_mock(return_value=True, side_effect=True)
     yield
 
 

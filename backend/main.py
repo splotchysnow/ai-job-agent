@@ -4,11 +4,13 @@ import json
 import hashlib
 import uuid
 
-from fastapi import FastAPI, Query, Request, HTTPException, Header, Depends, File, UploadFile, BackgroundTasks
+import re
+
+from fastapi import FastAPI, Request, HTTPException, Header, Depends, File, UploadFile, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from contextlib import asynccontextmanager
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from anthropic import Anthropic
 from dotenv import load_dotenv
 import redis
@@ -23,6 +25,11 @@ redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
 redis_client = redis.from_url(redis_url)
 
 JSEARCH_API_KEY = os.getenv("JSEARCH_API_KEY")
+CLAUDE_MODEL = os.getenv("CLAUDE_MODEL", "claude-haiku-4-5-20251001")
+RATE_LIMIT_PER_HOUR = int(os.getenv("RATE_LIMIT_PER_HOUR", "500"))
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_PAGES = 20
+ALLOWED_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 
 
 @asynccontextmanager
@@ -40,7 +47,7 @@ app = FastAPI(lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -55,7 +62,7 @@ class DatePosted(str, Enum):
 class JobRecommendationRequest(BaseModel):
     resume_bullets: str
     job_area: str
-    max_page: int = 10
+    max_page: int = Field(default=10, ge=1, le=MAX_PAGES)
     date_posted: DatePosted = DatePosted.week_1
 
 class QuickMatchRequest(BaseModel):
@@ -81,20 +88,75 @@ def is_within_cutoff(posted_at: str | None, cutoff: timedelta) -> bool:
         return True
     try:
         posted_dt = datetime.fromisoformat(posted_at.replace("Z", "+00:00"))
+        if posted_dt.tzinfo is None:
+            # Naive timestamps would raise TypeError when compared to an aware "now".
+            posted_dt = posted_dt.replace(tzinfo=timezone.utc)
         return datetime.now(timezone.utc) - posted_dt <= cutoff
     except ValueError:
         return True
+
+
+def parse_score(text: str) -> int:
+    """Pulls the first integer out of an LLM reply and clamps it to 0-100.
+
+    Raises ValueError when the reply contains no number at all.
+    """
+    match = re.search(r"\d+", text or "")
+    if not match:
+        raise ValueError(f"No score found in model reply: {text!r}")
+    return max(0, min(100, int(match.group())))
+
+
+def parse_match_reply(text: str) -> dict:
+    """Parses a 'SCORE: n / REASON: ...' reply, tolerating extra whitespace,
+    markdown bold, different casing, and multi-line reasons."""
+    cleaned = (text or "").replace("**", "")
+    score_m = re.search(r"score\s*:\s*(\d+)", cleaned, re.IGNORECASE)
+    reason_m = re.search(r"reason\s*:\s*(.+)", cleaned, re.IGNORECASE | re.DOTALL)
+    score = max(0, min(100, int(score_m.group(1)))) if score_m else parse_score(cleaned)
+    reason = " ".join(reason_m.group(1).split()) if reason_m else ""
+    return {"score": score, "reason": reason}
+
+
+def _client_ip(request: Request) -> str:
+    # Railway sits behind a proxy, so the socket peer is the proxy itself.
+    # Use the last hop (appended by the trusted proxy) — earlier entries are client-controlled.
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[-1].strip()
+    return request.client.host if request.client else "unknown"
+
+
 @app.middleware("http")
 async def rate_limit(request: Request, call_next):
-    ip = request.client.host
-    key = f"rate:{ip}"
-    count = redis_client.incr(key)
-    if count == 1:
-        redis_client.expire(key, 3600)
-    if count > 500:
-        from fastapi.responses import JSONResponse
+    if request.method == "OPTIONS" or request.url.path == "/health":
+        return await call_next(request)
+    key = f"rate:{_client_ip(request)}"
+    try:
+        count = redis_client.incr(key)
+        if count == 1:
+            redis_client.expire(key, 3600)
+    except redis.RedisError:
+        # Fail open: a Redis outage shouldn't take the whole API down.
+        return await call_next(request)
+    if count > RATE_LIMIT_PER_HOUR:
         return JSONResponse(status_code=429, content={"detail": "Too many requests"})
     return await call_next(request)
+
+
+def cache_get(key: str):
+    try:
+        raw = redis_client.get(key)
+        return json.loads(raw) if raw else None
+    except (redis.RedisError, ValueError):
+        return None
+
+
+def cache_set(key: str, ttl: int, value) -> None:
+    try:
+        redis_client.setex(key, ttl, json.dumps(value))
+    except redis.RedisError:
+        pass
 
 def get_client(x_api_key: str | None = Header(default=None)) -> Anthropic:
     return Anthropic(api_key=x_api_key or os.getenv("ANTHROPIC_API_KEY"))
@@ -114,13 +176,13 @@ class ExtractJobInfoRequest(BaseModel):
 
 class DraftRequest(BaseModel):
     job_description: str
-    tailored_bullets: str = None
-    first_name: str = None
-    last_name: str = None
-    job_area: str = None
-    company_name: str = None
+    tailored_bullets: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    job_area: str | None = None
+    company_name: str | None = None
     output_type: str = "email"
-    company_research: str = None
+    company_research: str | None = None
 
 class MatchRequest(BaseModel):
     job_description: str
@@ -133,12 +195,12 @@ class MatchRequest(BaseModel):
 @app.post("/tailor")
 def tailor_resume(request: TailorRequest, client: Anthropic = Depends(get_client)):
     cache_key = "tailor:" + hashlib.md5(f"{request.job_description}+{request.resume_bullets}+{request.job_area}".encode()).hexdigest()
-    cached = redis_client.get(cache_key)
+    cached = cache_get(cache_key)
     if cached:
-        return {"tailored_bullets": json.loads(cached), "cached": True}
+        return {"tailored_bullets": cached, "cached": True}
 
     message = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=CLAUDE_MODEL,
         max_tokens=1024,
         system=[{
             "type": "text",
@@ -158,7 +220,7 @@ def tailor_resume(request: TailorRequest, client: Anthropic = Depends(get_client
         ]}]
     )
     result = message.content[0].text
-    redis_client.setex(cache_key, 3600, json.dumps(result))
+    cache_set(cache_key, 3600, result)
     return {"tailored_bullets": result, "cached": False}
 
 # Generates a personalized cold outreach email or formal cover letter.
@@ -171,21 +233,24 @@ def draft_email(request: DraftRequest, client: Anthropic = Depends(get_client)):
     )
 
     company = request.company_name or "the company"
+    job_area = request.job_area or "relevant"
+    full_name = " ".join(p for p in (request.first_name, request.last_name) if p and p.strip())
+    sign_off = f" Sign off as {full_name}." if full_name else " End with a short sign-off line and leave the name blank for the candidate to fill in."
     honesty_rule = " CRITICAL: Only use facts that appear explicitly in the candidate's resume highlights. Never invent years of experience, skills, projects, or achievements not mentioned. If something is not in the resume, do not say it."
     formatting_rule = " Plain text only. No markdown, no bullet points, no em dashes (—), no en dashes (–). Use commas and periods instead."
 
     if request.output_type == "cover_letter":
-        system = f"You are a professional cover letter writer. Write a formal, well-structured cover letter for a {request.job_area} position. Start with 'Dear {company} Hiring Team,' on the first line. Include an opening paragraph, 2-3 body paragraphs highlighting relevant experience and why this company specifically, and a closing paragraph. Sign off as {request.first_name} {request.last_name}.{research_instruction}{honesty_rule}{formatting_rule}"
+        system = f"You are a professional cover letter writer. Write a formal, well-structured cover letter for a {job_area} position. Start with 'Dear {company} Hiring Team,' on the first line. Include an opening paragraph, 2-3 body paragraphs highlighting relevant experience and why this company specifically, and a closing paragraph.{sign_off}{research_instruction}{honesty_rule}{formatting_rule}"
     else:
-        system = f"You are a professional outreach writer. Write a concise, genuine cold outreach email for a {request.job_area} position. Start with 'Hi {company} team,' on the first line. Sound human, not corporate. 2-3 short paragraphs max. No subject line. Sign off as {request.first_name} {request.last_name}.{research_instruction}{honesty_rule}{formatting_rule}"
+        system = f"You are a professional outreach writer. Write a concise, genuine cold outreach email for a {job_area} position. Start with 'Hi {company} team,' on the first line. Sound human, not corporate. 2-3 short paragraphs max. No subject line.{sign_off}{research_instruction}{honesty_rule}{formatting_rule}"
 
     content = f"Job description:\n{request.job_description}"
     if request.company_research:
         content += f"\n\nAbout the company:\n{request.company_research}"
-    content += f"\n\nMy relevant experience and highlights:\n{request.tailored_bullets}"
+    content += f"\n\nMy relevant experience and highlights:\n{request.tailored_bullets or '(none provided)'}"
 
     message = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=CLAUDE_MODEL,
         max_tokens=1024,
         system=system,
         messages=[{"role": "user", "content": content}]
@@ -197,12 +262,12 @@ def draft_email(request: DraftRequest, client: Anthropic = Depends(get_client)):
 @app.post("/extract-job-info")
 def extract_job_info(request: ExtractJobInfoRequest, client: Anthropic = Depends(get_client)):
     cache_key = "jobinfo:" + hashlib.md5(request.job_description.encode()).hexdigest()
-    cached = redis_client.get(cache_key)
+    cached = cache_get(cache_key)
     if cached:
-        return json.loads(cached)
+        return cached
 
     message = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=CLAUDE_MODEL,
         max_tokens=64,
         system="Extract the job title and company name from the job description. Respond in this exact format:\nJOB_TITLE: [title or null]\nCOMPANY: [company name or null]",
         messages=[{"role": "user", "content": request.job_description}]
@@ -218,7 +283,7 @@ def extract_job_info(request: ExtractJobInfoRequest, client: Anthropic = Depends
             val = line.replace('COMPANY:', '').strip()
             company_name = None if val.lower() in ('null', 'unknown', 'n/a', '') else val
     result = {"job_title": job_title, "company_name": company_name}
-    redis_client.setex(cache_key, 86400, json.dumps(result))
+    cache_set(cache_key, 86400, result)
     return result
 
 class CleanResumeRequest(BaseModel):
@@ -234,12 +299,12 @@ class ResearchRequest(BaseModel):
 @app.post("/clean-resume")
 def clean_resume(request: CleanResumeRequest, client: Anthropic = Depends(get_client)):
     cache_key = "cleanresume:" + hashlib.md5(request.resume_text.encode()).hexdigest()
-    cached = redis_client.get(cache_key)
+    cached = cache_get(cache_key)
     if cached:
-        return json.loads(cached)
+        return cached
 
     message = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=CLAUDE_MODEL,
         max_tokens=1024,
         system=[{
             "type": "text",
@@ -249,7 +314,7 @@ def clean_resume(request: CleanResumeRequest, client: Anthropic = Depends(get_cl
         messages=[{"role": "user", "content": request.resume_text}]
     )
     result = {"cleaned": message.content[0].text}
-    redis_client.setex(cache_key, 86400 * 7, json.dumps(result))
+    cache_set(cache_key, 86400 * 7, result)
     return result
 
 # Researches a company and returns 3-4 job-application-specific talking points.
@@ -258,9 +323,9 @@ def clean_resume(request: CleanResumeRequest, client: Anthropic = Depends(get_cl
 @app.post("/research")
 def research_company(request: ResearchRequest, client: Anthropic = Depends(get_client)):
     cache_key = "research:v2:" + hashlib.md5(f"{request.company_name}+{request.job_area or ''}".encode()).hexdigest()
-    cached = redis_client.get(cache_key)
+    cached = cache_get(cache_key)
     if cached:
-        return json.loads(cached)
+        return cached
 
     job_area = request.job_area or "tech"
     messages = [{
@@ -268,55 +333,81 @@ def research_company(request: ResearchRequest, client: Anthropic = Depends(get_c
         "content": f"Research '{request.company_name}' for someone applying to a {job_area} role. Find 3-4 specific, current talking points they could naturally weave into a cold outreach email to show genuine interest. Focus on: recent funding or milestones, notable products or launches, engineering or company culture signals, what makes them stand out. Skip generic facts like employee count or founding year unless they're remarkable. For each point explain briefly how a candidate could use it."
     }]
 
-    for _ in range(8):
+    for _ in range(5):
         response = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=512,
+            model=CLAUDE_MODEL,
+            max_tokens=1024,
             system=f"You are a job application coach helping someone research a company before reaching out. Return exactly 3-4 bullet points starting with •. Each bullet: one specific, current fact about the company, then a dash, then one sentence on how a {job_area} candidate could reference it naturally in an outreach email. No intros, no prose, no headers — just the bullets.",
-            tools=[{"type": "web_search_20250305", "name": "web_search"}],
+            tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 5}],
             messages=messages
         )
-        if response.stop_reason == "end_turn":
-            text = next((b.text for b in response.content if hasattr(b, 'text')), '')
-            text = (text
-                .replace('**', '')
-                .replace('__', '')
-                .replace('## ', '')
-                .replace('# ', '')
-                .strip())
-            result = {"summary": text}
-            redis_client.setex(cache_key, 86400, json.dumps(result))
-            return result
-        messages.append({"role": "assistant", "content": response.content})
-        tool_results = [
-            {"type": "tool_result", "tool_use_id": block.id, "content": ""}
-            for block in response.content
-            if block.type == "tool_use"
-        ]
-        if tool_results:
-            messages.append({"role": "user", "content": tool_results})
+        # web_search runs server-side. A long search turn may come back as
+        # "pause_turn"; sending the partial assistant turn back resumes it.
+        if response.stop_reason == "pause_turn":
+            messages.append({"role": "assistant", "content": response.content})
+            continue
+        text = clean_research_text(response.content)
+        if not text:
+            break
+        result = {"summary": text}
+        cache_set(cache_key, 86400, result)
+        return result
 
     return {"summary": "Unable to research this company at this time."}
+
+
+def clean_research_text(content) -> str:
+    """Joins every text block of a reply and strips markdown.
+
+    With web search on, citations split the answer into many text blocks, so
+    taking only the first block returns a fragment. Text written before the
+    search ran ("Let me look that up...") is dropped by starting at the first bullet.
+    """
+    text = "".join(getattr(b, "text", "") or "" for b in content if getattr(b, "type", "text") == "text")
+    first_bullet = text.find("•")
+    if first_bullet > 0:
+        text = text[first_bullet:]
+    return (text
+        .replace('**', '')
+        .replace('__', '')
+        .replace('## ', '')
+        .replace('# ', '')
+        .strip())
 
 # Accepts a PDF or DOCX resume upload and returns the extracted plain text.
 # Not cached — file content varies per upload.
 @app.post("/extract")
 async def extract_text(file: UploadFile = File(...)):
-    content = await file.read()
-    filename = file.filename or ''
-
-    if filename.lower().endswith('.pdf'):
-        from pypdf import PdfReader
-        reader = PdfReader(io.BytesIO(content))
-        text = '\n'.join(page.extract_text() or '' for page in reader.pages)
-    elif filename.lower().endswith('.docx'):
-        from docx import Document
-        doc = Document(io.BytesIO(content))
-        text = '\n'.join(p.text for p in doc.paragraphs if p.text.strip())
-    else:
+    filename = (file.filename or '').lower()
+    if not filename.endswith(('.pdf', '.docx')):
         raise HTTPException(status_code=400, detail="Unsupported file type. Upload a PDF or DOCX.")
 
-    return {"text": text.strip()}
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="File too large. Max 10 MB.")
+
+    try:
+        if filename.endswith('.pdf'):
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(content))
+            text = '\n'.join(page.extract_text() or '' for page in reader.pages)
+        else:
+            from docx import Document
+            doc = Document(io.BytesIO(content))
+            paragraphs = [p.text for p in doc.paragraphs]
+            # Many resume templates put experience inside tables.
+            for table in doc.tables:
+                for row in table.rows:
+                    # Merged cells repeat the same text; keep each once.
+                    paragraphs.extend(dict.fromkeys(cell.text for cell in row.cells))
+            text = '\n'.join(p for p in paragraphs if p.strip())
+    except Exception:
+        raise HTTPException(status_code=400, detail="Could not read that file. Make sure it is a valid, unencrypted PDF or DOCX.")
+
+    text = _clean(text).strip()
+    if not text:
+        raise HTTPException(status_code=422, detail="No text found in that file. Scanned/image-only PDFs are not supported.")
+    return {"text": text}
 
 # Scores how well a candidate's resume matches a job description from 0-100,
 # with a 2-3 sentence plain-English explanation of what fits and what's missing.
@@ -324,12 +415,12 @@ async def extract_text(file: UploadFile = File(...)):
 @app.post("/match")
 def match_jobs(request: MatchRequest, client: Anthropic = Depends(get_client)):
     cache_key = "match:" + hashlib.md5(f"{request.job_description}+{request.resume_bullets}+{request.job_area}".encode()).hexdigest()
-    cached = redis_client.get(cache_key)
+    cached = cache_get(cache_key)
     if cached:
-        return json.loads(cached)
+        return cached
 
     message = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model=CLAUDE_MODEL,
         max_tokens=256,
         system=[{
             "type": "text",
@@ -348,55 +439,43 @@ def match_jobs(request: MatchRequest, client: Anthropic = Depends(get_client)):
             },
         ]}]
     )
-    text = message.content[0].text
-    score_line = [line for line in text.split('\n') if line.startswith('SCORE:')][0]
-    reason_line = [line for line in text.split('\n') if line.startswith('REASON:')][0]
-    score = int(''.join(filter(str.isdigit, score_line)))
-    reason = reason_line.replace('REASON:', '').strip()
-    result = {"score": score, "reason": reason}
-    redis_client.setex(cache_key, 3600, json.dumps(result))
+    try:
+        result = parse_match_reply(message.content[0].text)
+    except ValueError:
+        raise HTTPException(status_code=502, detail="The model returned an unexpected format. Please try again.")
+    cache_set(cache_key, 3600, result)
     return result
+
+
+def _quick_score(job_description: str, resume_bullets: str, client: Anthropic) -> int:
+    """Number-only 0-100 score, cached in Redis for 1hr. Raises ValueError on unparseable replies."""
+    cache_key = "quickmatch:" + hashlib.md5(f"{job_description}+{resume_bullets}".encode()).hexdigest()
+    cached = cache_get(cache_key)
+    if cached:
+        return cached["score"]
+
+    message = client.messages.create(
+        model=CLAUDE_MODEL,
+        max_tokens=5,   # a number 0-100 is at most 3 tokens, give a tiny buffer
+        system="You are a hiring manager. Score how well the candidate's resume matches the job from 0-100. Reply with ONLY the number. No text, no explanation.",
+        messages=[{"role": "user", "content": f"Job Description:\n{job_description}\n\nCandidate Resume:\n{resume_bullets}"}]
+    )
+    score = parse_score(message.content[0].text)
+    cache_set(cache_key, 3600, {"score": score})
+    return score
 
 
 @app.post("/match/score")
 def quick_match(request: QuickMatchRequest, client: Anthropic = Depends(get_client)):
-    cache_key = "quickmatch:" + hashlib.md5(f"{request.job_description}+{request.resume_bullets}".encode()).hexdigest()
-    cached = redis_client.get(cache_key)
-    if cached:
-        return json.loads(cached)
-
-    message = client.messages.create(
-        model="claude-haiku-4-5-20251001",
-        max_tokens=5,   # a number 0-100 is at most 3 tokens, give a tiny buffer
-        system="You are a hiring manager. Score how well the candidate's resume matches the job from 0-100. Reply with ONLY the number. No text, no explanation.",
-        messages=[{"role": "user", "content": f"Job Description:\n{request.job_description}\n\nCandidate Resume:\n{request.resume_bullets}"}]
-    )
-
-    score = int(''.join(filter(str.isdigit, message.content[0].text.strip())))
-    result = {"score": score}
-    redis_client.setex(cache_key, 3600, json.dumps(result))
-    return result
-
+    try:
+        return {"score": _quick_score(request.job_description, request.resume_bullets, client)}
+    except ValueError:
+        raise HTTPException(status_code=502, detail="The model returned an unexpected format. Please try again.")
 
 
 def score_job(job: dict, resume_bullets: str, client: Anthropic) -> dict:
     try:
-        cache_key = "quickmatch:" + hashlib.md5(f"{job['description']}+{resume_bullets}".encode()).hexdigest()
-        cached = redis_client.get(cache_key)
-        if cached:
-            job["matchScore"] = json.loads(cached)["score"]
-            return job
-
-        message = client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=5,
-            system="You are a hiring manager. Score how well the candidate's resume matches the job from 0-100. Reply with ONLY the number. No text, no explanation.",
-            messages=[{"role": "user", "content": f"Job Description:\n{job['description']}\n\nCandidate Resume:\n{resume_bullets}"}]
-        )
-
-        score = int(''.join(filter(str.isdigit, message.content[0].text.strip())))
-        redis_client.setex(cache_key, 3600, json.dumps({"score": score}))
-        job["matchScore"] = score
+        job["matchScore"] = _quick_score(job.get("description") or "", resume_bullets, client)
     except Exception as e:
         print(f"Failed to score job {job.get('id')}: {e}")
         job["matchScore"] = 0
@@ -409,7 +488,7 @@ class FetchRequest(BaseModel):
     job_area: str
     location: str = ""
     remote_only: bool = False
-    max_page: int = 10
+    max_page: int = Field(default=10, ge=1, le=MAX_PAGES)
     date_posted: DatePosted = DatePosted.week_1
     name: str = ""
 
@@ -438,6 +517,47 @@ def _fetch_job_details(job_id: str) -> str | None:
 
 def _clean(s):
     return s.replace('\x00', '') if isinstance(s, str) else s
+
+
+def _format_location(job: dict) -> str | None:
+    parts = [p for p in (job.get("job_city"), job.get("job_state")) if p]
+    if parts:
+        return _clean(", ".join(parts))
+    return "Remote" if job.get("job_is_remote") else None
+
+
+def _enrich_missing_descriptions(conn, session_id: str) -> int:
+    """Fills in descriptions for session jobs whose search result omitted them.
+
+    Returns the number of jobs updated. No-op without a JSearch key.
+    """
+    if not JSEARCH_API_KEY:
+        return 0
+    with conn.cursor() as cur:
+        cur.execute("""
+            SELECT j.id FROM jobs j
+            JOIN session_jobs sj ON j.id = sj.job_id
+            WHERE sj.session_id = %s
+            AND (j.description IS NULL OR length(j.description) < 50)
+        """, (session_id,))
+        missing = [row["id"] for row in cur.fetchall()]
+    if not missing:
+        return 0
+
+    updated = 0
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        futures = {executor.submit(_fetch_job_details, jid): jid for jid in missing}
+        with conn.cursor() as cur:
+            for future in as_completed(futures):
+                desc = future.result()
+                if desc:
+                    cur.execute(
+                        "UPDATE jobs SET description = %s WHERE id = %s",
+                        (_clean(desc), futures[future]),
+                    )
+                    updated += 1
+    conn.commit()
+    return updated
 
 
 def _run_fetch(task_id: str, session_id: str, request: FetchRequest):
@@ -484,6 +604,9 @@ def _run_fetch(task_id: str, session_id: str, request: FetchRequest):
                 if not is_within_cutoff(job.get("job_posted_at_datetime_utc"), cutoff):
                     continue
                 job_id = job.get("job_id")
+                if not job_id:
+                    # id is the primary key — a NULL would abort the whole transaction.
+                    continue
                 cur.execute("""
                     INSERT INTO jobs (id, title, company, location, salary, url, posted_at, description, job_area)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
@@ -492,18 +615,19 @@ def _run_fetch(task_id: str, session_id: str, request: FetchRequest):
                         description = EXCLUDED.description, fetched_at = NOW()
                 """, (
                     job_id, _clean(job.get("job_title")), _clean(job.get("employer_name")),
-                    _clean(f"{job.get('job_city')}, {job.get('job_state')}"),
+                    _format_location(job),
                     job.get("job_min_salary") or job.get("job_salary"),
                     job.get("job_apply_link"),
                     job.get("job_posted_at_datetime_utc"),
                     _clean(job.get("job_description")), request.job_area,
                 ))
-                if job_id:
-                    cur.execute(
-                        "INSERT INTO session_jobs (session_id, job_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
-                        (session_id, job_id),
-                    )
-                total_fetched += 1
+                cur.execute(
+                    "INSERT INTO session_jobs (session_id, job_id) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                    (session_id, job_id),
+                )
+                # Only count jobs new to this session, so duplicates across pages don't inflate the total.
+                if cur.rowcount == 1:
+                    total_fetched += 1
         conn.commit()
 
     try:
@@ -512,6 +636,7 @@ def _run_fetch(task_id: str, session_id: str, request: FetchRequest):
             _set_status("running", 1)
 
             # Try V2 first — single call, returns all pages at once, uses 1 quota unit vs N
+            v2_ok = False
             try:
                 resp = requests.get(
                     "https://jsearch.p.rapidapi.com/search-v2",
@@ -525,15 +650,14 @@ def _run_fetch(task_id: str, session_id: str, request: FetchRequest):
                 jobs = payload.get("data", []) if isinstance(payload, dict) else []
                 if isinstance(jobs, list) and jobs:
                     _upsert_jobs(conn, jobs)
-                    _update_session("done")
-                    _set_status("done", request.max_page)
-                    return
-            except requests.exceptions.RequestException:
-                pass  # V2 unavailable or rate-limited — fall through to V1
+                    v2_ok = True
+            except (requests.exceptions.RequestException, ValueError):
+                pass  # V2 unavailable, rate-limited, or returned non-JSON — fall through to V1
 
-            # V1 fallback — paginate one page at a time
+            # V1 fallback — paginate one page at a time (skipped when V2 succeeded)
             consecutive_failures = 0
-            for page in range(1, request.max_page + 1):
+            v1_pages = [] if v2_ok else range(1, request.max_page + 1)
+            for page in v1_pages:
                 _set_status("running", page)
                 try:
                     resp = requests.get(
@@ -549,7 +673,7 @@ def _run_fetch(task_id: str, session_id: str, request: FetchRequest):
                     if not isinstance(jobs, list):
                         jobs = []
                     consecutive_failures = 0
-                except requests.exceptions.RequestException:
+                except (requests.exceptions.RequestException, ValueError):
                     consecutive_failures += 1
                     if consecutive_failures >= 3:
                         break  # give up after 3 consecutive failures
@@ -560,32 +684,13 @@ def _run_fetch(task_id: str, session_id: str, request: FetchRequest):
                 _upsert_jobs(conn, jobs)
 
             # Enrich jobs that have no description — search results often omit it.
-            if JSEARCH_API_KEY:
-                conn2 = get_conn()
-                try:
-                    with conn2.cursor() as cur:
-                        cur.execute("""
-                            SELECT j.id FROM jobs j
-                            JOIN session_jobs sj ON j.id = sj.job_id
-                            WHERE sj.session_id = %s
-                            AND (j.description IS NULL OR length(j.description) < 50)
-                        """, (session_id,))
-                        missing = [row["id"] for row in cur.fetchall()]
-                    if missing:
-                        _set_status("running", request.max_page, error=None)
-                        with ThreadPoolExecutor(max_workers=3) as executor:
-                            futures = {executor.submit(_fetch_job_details, jid): jid for jid in missing}
-                            with conn2.cursor() as cur:
-                                for future in as_completed(futures):
-                                    desc = future.result()
-                                    if desc:
-                                        cur.execute(
-                                            "UPDATE jobs SET description = %s WHERE id = %s",
-                                            (_clean(desc), futures[future]),
-                                        )
-                            conn2.commit()
-                finally:
-                    conn2.close()
+            # Runs for both the V2 and V1 paths; a failure here shouldn't fail the fetch.
+            _set_status("running", request.max_page)
+            try:
+                _enrich_missing_descriptions(conn, session_id)
+            except Exception as e:
+                conn.rollback()
+                print(f"Description enrichment failed for session {session_id}: {e}")
 
         finally:
             conn.close()
@@ -599,7 +704,7 @@ def _run_fetch(task_id: str, session_id: str, request: FetchRequest):
 @app.post("/jobs/fetch")
 async def start_fetch(request: FetchRequest, background_tasks: BackgroundTasks):
     session_id = uuid.uuid4().hex[:12]
-    task_id = hashlib.md5(f"{request.job_area}{datetime.now().isoformat()}".encode()).hexdigest()[:8]
+    task_id = uuid.uuid4().hex[:8]
 
     if request.name.strip():
         session_name = request.name.strip()
@@ -677,27 +782,7 @@ def match_from_db(request: DbMatchRequest, client: Anthropic = Depends(get_clien
 
     try:
         # Enrich any jobs still missing descriptions before scoring.
-        if JSEARCH_API_KEY:
-            with conn.cursor() as cur:
-                cur.execute("""
-                    SELECT j.id FROM jobs j
-                    JOIN session_jobs sj ON j.id = sj.job_id
-                    WHERE sj.session_id = %s
-                    AND (j.description IS NULL OR length(j.description) < 50)
-                """, (request.session_id,))
-                missing = [row["id"] for row in cur.fetchall()]
-            if missing:
-                with ThreadPoolExecutor(max_workers=3) as executor:
-                    futures = {executor.submit(_fetch_job_details, jid): jid for jid in missing}
-                    with conn.cursor() as cur:
-                        for future in as_completed(futures):
-                            desc = future.result()
-                            if desc:
-                                cur.execute(
-                                    "UPDATE jobs SET description = %s WHERE id = %s",
-                                    (_clean(desc), futures[future]),
-                                )
-                conn.commit()
+        _enrich_missing_descriptions(conn, request.session_id)
 
         with conn.cursor() as cur:
             cur.execute("""
@@ -714,7 +799,7 @@ def match_from_db(request: DbMatchRequest, client: Anthropic = Depends(get_clien
         def _score(row):
             try:
                 msg = client.messages.create(
-                    model="claude-haiku-4-5-20251001", max_tokens=5,
+                    model=CLAUDE_MODEL, max_tokens=5,
                     # Cache the system prompt — same across every call in this batch
                     system=[{
                         "type": "text",
@@ -735,12 +820,20 @@ def match_from_db(request: DbMatchRequest, client: Anthropic = Depends(get_clien
                         },
                     ]}],
                 )
-                return row["id"], int("".join(filter(str.isdigit, msg.content[0].text.strip())))
-            except Exception:
-                return row["id"], 0
+                return row["id"], parse_score(msg.content[0].text)
+            except Exception as e:
+                # Don't persist a fake 0 — the job would never be re-scored.
+                # Leaving it unscored means the next match run retries it.
+                print(f"Failed to score job {row['id']}: {e}")
+                return row["id"], None
 
         with ThreadPoolExecutor(max_workers=5) as executor:
-            scored = list(executor.map(_score, unscored))
+            results = list(executor.map(_score, unscored))
+        scored = [(job_id, score) for job_id, score in results if score is not None]
+        failed = len(results) - len(scored)
+
+        if unscored and not scored:
+            raise HTTPException(status_code=502, detail="Scoring failed for every job. Check your Anthropic API key and try again.")
 
         with conn.cursor() as cur:
             for job_id, score in scored:
@@ -763,13 +856,13 @@ def match_from_db(request: DbMatchRequest, client: Anthropic = Depends(get_clien
                     if description:
                         cur.execute(
                             "UPDATE jobs SET description = %s WHERE id = %s",
-                            (description, job_id),
+                            (_clean(description), job_id),
                         )
             conn.commit()
     finally:
         conn.close()
 
-    return {"scored": len(unscored), "resume_hash": resume_hash, "enriched": len(high_scorers)}
+    return {"scored": len(scored), "failed": failed, "resume_hash": resume_hash, "enriched": len(high_scorers)}
 
 
 @app.get("/jobs/results")
