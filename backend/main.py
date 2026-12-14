@@ -204,7 +204,7 @@ def tailor_resume(request: TailorRequest, client: Anthropic = Depends(get_client
         max_tokens=1024,
         system=[{
             "type": "text",
-            "text": f"You are a resume coach specializing in {request.job_area}. Given resume bullets and a job description, rewrite and select the most relevant bullets tailored to the job. Output 4-6 strong bullet points starting with action verbs. Label each bullet with the company/experience it comes from in brackets before the bullet, like [SOL Automatic]. Output only the bullets, no preamble. CRITICAL: Only rewrite bullets from the provided resume. Never invent new achievements, metrics, technologies, or experiences not present in the original bullets.",
+            "text": f"You are a resume coach specializing in {request.job_area}. Given resume bullets and a job description, rewrite and select the most relevant bullets tailored to the job. Output 4-6 strong bullet points starting with action verbs. Label each bullet with the company/experience it comes from in brackets before the bullet, like [Acme Corp]. Output only the bullets, no preamble. CRITICAL: Only rewrite bullets from the provided resume. Never invent new achievements, metrics, technologies, or experiences not present in the original bullets.",
             "cache_control": {"type": "ephemeral"},
         }],
         messages=[{"role": "user", "content": [
@@ -308,7 +308,7 @@ def clean_resume(request: CleanResumeRequest, client: Anthropic = Depends(get_cl
         max_tokens=1024,
         system=[{
             "type": "text",
-            "text": "Extract the work experience bullet points from this resume. For each role, write the company name and job title as a label in brackets (e.g. [NewBeeDrone — Full Stack Engineer]), then list the bullet points underneath. Keep all specific achievements, metrics, and technical details. Skip contact information, summary, education, and skills sections. Output only the formatted bullets, no preamble.",
+            "text": "Extract the work experience bullet points from this resume. For each role, write the company name and job title as a label in brackets (e.g. [Acme Corp — Software Engineer]), then list the bullet points underneath. Keep all specific achievements, metrics, and technical details. Skip contact information, summary, education, and skills sections. Output only the formatted bullets, no preamble.",
             "cache_control": {"type": "ephemeral"},
         }],
         messages=[{"role": "user", "content": request.resume_text}]
