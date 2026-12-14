@@ -364,13 +364,15 @@ def test_start_fetch_rejects_too_many_pages(client):
 # ── /jobs/match ──────────────────────────────────────────────────────────────
 
 def _fake_conn(unscored_rows):
-    """A DB connection whose cursor returns no missing-description jobs,
-    then the given unscored rows."""
+    """A DB connection whose cursor returns the given unscored rows.
+
+    Tests patch JSEARCH_API_KEY to None, so description enrichment is
+    skipped and the unscored-jobs query is the only fetchall()."""
     conn = MagicMock()
     cur = MagicMock()
     conn.cursor.return_value.__enter__ = MagicMock(return_value=cur)
     conn.cursor.return_value.__exit__ = MagicMock(return_value=False)
-    cur.fetchall.side_effect = [[], unscored_rows]
+    cur.fetchall.return_value = unscored_rows
     return conn, cur
 
 
