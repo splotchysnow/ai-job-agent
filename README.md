@@ -24,7 +24,7 @@ Paste a job description, drop in your resume, and get a match score, tailored bu
 - **Bring your own API key** — paste your own Anthropic key to use your own quota; falls back to the shared key if left blank
 - **Job history** — every run is saved in the browser with the score, output, tailored bullets, company research, and the full job description
 - **Redis caching** — match scores, tailored bullets, job info extraction, and company research are all cached to avoid redundant API calls
-- **Rate limiting** — 50 requests per IP per hour
+- **Rate limiting** — per-IP hourly limit (default 500, configurable with `RATE_LIMIT_PER_HOUR`); fails open if Redis is unavailable
 
 ## Local Development
 
@@ -87,7 +87,14 @@ uvicorn main:app --reload
 | POST | `/draft` | Generate outreach email or cover letter | - |
 | POST | `/extract-job-info` | Extract job title and company from a job description | 24hr |
 | POST | `/research` | Research a company via live web search | 24hr |
-| POST | `/extract` | Extract plain text from a PDF or DOCX upload | - |
+| POST | `/extract` | Extract plain text from a PDF or DOCX upload (max 10 MB) | - |
+| POST | `/clean-resume` | Reduce a full resume to experience bullets | 7d |
+| POST | `/match/score` | Number-only quick match score | 1hr |
+| POST | `/jobs/fetch` | Start a background JSearch fetch into a named session | - |
+| GET | `/jobs/fetch/status/{task_id}` | Poll fetch progress | - |
+| GET | `/jobs/sessions` | List recent fetch sessions | - |
+| POST | `/jobs/match` | Score every job in a session against a resume | DB |
+| GET | `/jobs/results` | Scored jobs for a resume + session | - |
 
 ## Deployment
 
@@ -97,8 +104,26 @@ uvicorn main:app --reload
 
 ## Environment Variables
 
-**`backend/.env`**
-```
-ANTHROPIC_API_KEY=your_key_here
-REDIS_URL=your_redis_url
+**`backend/.env`** — see [`backend/.env.example`](backend/.env.example) for the full list.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `ANTHROPIC_API_KEY` | yes | Fallback key when the request has no `X-API-Key` |
+| `REDIS_URL` | yes | Cache + rate limiting |
+| `JSEARCH_API_KEY` | for `/jobs/*` | RapidAPI JSearch |
+| `DATABASE_URL` | for `/jobs/*` | Postgres for sessions and scores |
+| `CLAUDE_MODEL` | no | Override the model (default Haiku 4.5) |
+| `RATE_LIMIT_PER_HOUR` | no | Requests per IP per hour (default 500) |
+| `ALLOWED_ORIGINS` | no | Comma-separated CORS origins (default `*`) |
+
+**`frontend/.env.local`** (optional)
+
+| Variable | Purpose |
+|---|---|
+| `NEXT_PUBLIC_API_BASE` | Backend URL, e.g. `http://localhost:8000` for local dev. Defaults to the production Railway URL. |
+
+## Tests
+
+```bash
+cd backend && pip install -r requirements.txt ruff && ruff check . && pytest tests -v
 ```

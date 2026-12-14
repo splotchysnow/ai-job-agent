@@ -3,8 +3,7 @@
 import { useState, useEffect, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
-
-const API_BASE = 'https://ai-job-agent-production-5cc3.up.railway.app';
+import { apiFetch, errorMessage } from '@/lib/api';
 
 type Session = {
   id: string;
@@ -18,13 +17,20 @@ type Job = {
   id: string;
   title: string;
   company: string;
-  location: string;
-  salary?: string;
+  location: string | null;
+  salary?: string | null;
   score: number;
   url: string;
-  posted_at: string;
+  posted_at: string | null;
   description: string;
 };
+
+function formatPosted(postedAt: string | null): string | null {
+  if (!postedAt) return null;
+  // Postgres "YYYY-MM-DD HH:MM:SS+00" text isn't ISO; swap the space so Date can parse it.
+  const d = new Date(postedAt.replace(' ', 'T').replace(/\+00$/, 'Z'));
+  return Number.isNaN(d.getTime()) ? postedAt : `Posted ${d.toLocaleDateString()}`;
+}
 
 function JobMatchContent() {
   const params = useSearchParams();
@@ -55,9 +61,7 @@ function JobMatchContent() {
 
   async function loadSessions(preselectId?: string) {
     try {
-      const res = await fetch(`${API_BASE}/jobs/sessions`);
-      if (!res.ok) return;
-      const data = await res.json();
+      const data = await apiFetch<{ sessions?: Session[] }>('/jobs/sessions');
       const list: Session[] = (data.sessions ?? []).filter((s: Session) => s.status === 'done' && s.job_count > 0);
       setSessions(list);
 
@@ -67,8 +71,8 @@ function JobMatchContent() {
       } else if (list.length > 0) {
         setSelectedSession(list[0]);
       }
-    } catch {
-      // silently ignore
+    } catch (e) {
+      setError(`Could not load sessions: ${errorMessage(e)}`);
     }
   }
 
@@ -81,19 +85,18 @@ function JobMatchContent() {
     setMatchLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/jobs/match`, {
+      const { resume_hash, failed } = await apiFetch<{ resume_hash: string; failed?: number }>('/jobs/match', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ resume_bullets: resume, session_id: selectedSession.id }),
       });
-      if (!res.ok) throw new Error(`Match failed (${res.status})`);
-      const { resume_hash } = await res.json();
+      if (failed) setError(`${failed} job(s) couldn't be scored this time. Run the match again to retry them.`);
       const ts = new Date().toLocaleString();
       setResumeHash(resume_hash);
       setLastMatched(ts);
       await loadResults(resume_hash, selectedSession.id);
     } catch (e) {
-      setError(String(e));
+      setError(`Match failed: ${errorMessage(e)}`);
     } finally {
       setMatchLoading(false);
     }
@@ -102,14 +105,11 @@ function JobMatchContent() {
   async function loadResults(hash: string, sessionId: string) {
     setResultsLoading(true);
     try {
-      const res = await fetch(
-        `${API_BASE}/jobs/results?resume_hash=${hash}&session_id=${sessionId}&min_score=0`
-      );
-      if (!res.ok) throw new Error(`Results failed (${res.status})`);
-      const data = await res.json();
+      const qs = new URLSearchParams({ resume_hash: hash, session_id: sessionId, min_score: '0' });
+      const data = await apiFetch<{ jobs: Job[] }>(`/jobs/results?${qs}`);
       setJobs(data.jobs);
     } catch (e) {
-      setError(String(e));
+      setError(`Could not load results: ${errorMessage(e)}`);
     } finally {
       setResultsLoading(false);
     }
@@ -272,11 +272,9 @@ function JobMatchContent() {
                     )}
                   </div>
                   <p className="text-sm text-gray-400 mt-0.5">
-                    {job.company}
-                    <span className="mx-1.5 text-gray-700">·</span>
-                    {job.location}
-                    <span className="mx-1.5 text-gray-700">·</span>
-                    <span className="text-gray-500">{job.posted_at}</span>
+                    {[job.company, job.location, formatPosted(job.posted_at)]
+                      .filter(Boolean)
+                      .join(' · ')}
                   </p>
                 </div>
 

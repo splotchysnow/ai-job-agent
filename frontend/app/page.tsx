@@ -1,8 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
-
-const API_BASE = 'https://ai-job-agent-production-5cc3.up.railway.app';
+import { apiFetch, errorMessage } from '@/lib/api';
 
 type HistoryEntry = {
   id: string;
@@ -45,6 +44,7 @@ export default function Home() {
   const [showUsedResume, setShowUsedResume] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [expandedHistory, setExpandedHistory] = useState<string | null>(null);
   const [historyPage, setHistoryPage] = useState(0);
@@ -58,18 +58,27 @@ export default function Home() {
     setResumeBullets(localStorage.getItem('resumeBullets') || '');
     setApiKey(localStorage.getItem('apiKey') || '');
     const saved = localStorage.getItem('jobHistory');
-    if (saved) setHistory(JSON.parse(saved));
+    if (saved) {
+      try {
+        setHistory(JSON.parse(saved));
+      } catch {
+        // Corrupted history shouldn't break the whole page.
+        localStorage.removeItem('jobHistory');
+      }
+    }
     const ae = localStorage.getItem('autoExtract');
     if (ae !== null) setAutoExtract(ae === 'true');
     const thresh = localStorage.getItem('matchThreshold');
     if (thresh !== null) setMatchThreshold(Number(thresh));
   }, []);
 
-  useEffect(() => {
-    if (!companyName) return;
-    const stored = localStorage.getItem(`research:${companyName.toLowerCase().trim()}`);
-    if (stored) setCompanyResearch(stored);
-  }, [companyName]);
+  function handleCompanyNameChange(val: string) {
+    setCompanyName(val);
+    // Swap in saved research for this company, or clear research that belonged
+    // to a different company so it never gets woven into the wrong email.
+    const key = val.toLowerCase().trim();
+    setCompanyResearch(key ? localStorage.getItem(`research:${key}`) : null);
+  }
 
   function handleFirstNameChange(val: string) {
     setFirstName(val);
@@ -112,66 +121,75 @@ export default function Home() {
     if (!autoExtract) return;
     if (jobDescription.length < 100) return;
     setExtracting(true);
-    const res = await fetch(`${API_BASE}/extract-job-info`, {
-      method: 'POST',
-      headers: apiHeaders(),
-      body: JSON.stringify({ job_description: jobDescription }),
-    });
-    const data = await res.json();
-    if (data.job_title) setJobTitle(data.job_title);
-    if (data.company_name) setCompanyName(data.company_name);
-    setExtracting(false);
+    try {
+      const data = await apiFetch<{ job_title: string | null; company_name: string | null }>('/extract-job-info', {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({ job_description: jobDescription }),
+      });
+      if (data.job_title) setJobTitle(data.job_title);
+      if (data.company_name) handleCompanyNameChange(data.company_name);
+    } catch {
+      // Auto-detect is a convenience; the user can still type these in.
+    } finally {
+      setExtracting(false);
+    }
   }
 
   async function researchCompany() {
     if (!companyName) return;
     setResearching(true);
     setCompanyResearch(null);
-    const res = await fetch(`${API_BASE}/research`, {
-      method: 'POST',
-      headers: apiHeaders(),
-      body: JSON.stringify({ company_name: companyName, job_area: jobArea }),
-    });
-    const data = await res.json();
-    setCompanyResearch(data.summary);
-    localStorage.setItem(`research:${companyName.toLowerCase().trim()}`, data.summary);
-    setResearching(false);
+    setError(null);
+    try {
+      const data = await apiFetch<{ summary: string }>('/research', {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({ company_name: companyName, job_area: jobArea }),
+      });
+      setCompanyResearch(data.summary);
+      localStorage.setItem(`research:${companyName.toLowerCase().trim()}`, data.summary);
+    } catch (e) {
+      setError(`Company research failed: ${errorMessage(e)}`);
+    } finally {
+      setResearching(false);
+    }
   }
 
   async function handleFileImport(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
     setImporting(true);
+    setError(null);
 
-    const formData = new FormData();
-    formData.append('file', file);
-    const headers: Record<string, string> = {};
-    if (apiKey) headers['X-API-Key'] = apiKey;
-    const res = await fetch(`${API_BASE}/extract`, { method: 'POST', headers, body: formData });
-    const data = await res.json();
-    const rawText = data.text;
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const headers: Record<string, string> = {};
+      if (apiKey) headers['X-API-Key'] = apiKey;
+      const { text: rawText } = await apiFetch<{ text: string }>('/extract', { method: 'POST', headers, body: formData });
 
-    const storedRaw = localStorage.getItem('resumeRaw');
-    const storedCleaned = localStorage.getItem('resumeCleaned');
-    if (storedRaw === rawText && storedCleaned) {
-      handleResumeBulletsChange(storedCleaned);
+      const storedRaw = localStorage.getItem('resumeRaw');
+      const storedCleaned = localStorage.getItem('resumeCleaned');
+      if (storedRaw === rawText && storedCleaned) {
+        handleResumeBulletsChange(storedCleaned);
+        return;
+      }
+
+      const cleanData = await apiFetch<{ cleaned: string }>('/clean-resume', {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({ resume_text: rawText }),
+      });
+      localStorage.setItem('resumeRaw', rawText);
+      localStorage.setItem('resumeCleaned', cleanData.cleaned);
+      handleResumeBulletsChange(cleanData.cleaned);
+    } catch (err) {
+      setError(`Resume import failed: ${errorMessage(err)}`);
+    } finally {
       setImporting(false);
       e.target.value = '';
-      return;
     }
-
-    const cleanRes = await fetch(`${API_BASE}/clean-resume`, {
-      method: 'POST',
-      headers: apiHeaders(),
-      body: JSON.stringify({ resume_text: rawText }),
-    });
-    const cleanData = await cleanRes.json();
-    localStorage.setItem('resumeRaw', rawText);
-    localStorage.setItem('resumeCleaned', cleanData.cleaned);
-    handleResumeBulletsChange(cleanData.cleaned);
-
-    setImporting(false);
-    e.target.value = '';
   }
 
   function effectiveResume(): string {
@@ -185,6 +203,7 @@ export default function Home() {
 
   async function runAgent() {
     setLoading(true);
+    setError(null);
     setTailoredBullets('');
     setEmail('');
     setMatchScore(null);
@@ -193,12 +212,19 @@ export default function Home() {
     const resume = effectiveResume();
     setUsedResume(resume);
     setShowUsedResume(false);
-    const matchRes = await fetch(`${API_BASE}/match`, {
-      method: 'POST',
-      headers: apiHeaders(),
-      body: JSON.stringify({ job_description: jobDescription, resume_bullets: resume, job_area: jobArea }),
-    });
-    const matchData = await matchRes.json();
+
+    let matchData: { score: number; reason: string };
+    try {
+      matchData = await apiFetch<{ score: number; reason: string }>('/match', {
+        method: 'POST',
+        headers: apiHeaders(),
+        body: JSON.stringify({ job_description: jobDescription, resume_bullets: resume, job_area: jobArea }),
+      });
+    } catch (e) {
+      setError(`Match scoring failed: ${errorMessage(e)}`);
+      setLoading(false);
+      return;
+    }
     setMatchScore(matchData);
 
     if (matchData.score < matchThreshold) {
@@ -213,61 +239,69 @@ export default function Home() {
   async function continuePipeline(matchData: { score: number; reason: string }, resume: string) {
     setAwaitingProceed(false);
     setLoading(true);
+    setError(null);
 
-    let bullets = '';
-    if (showBullets) {
-      const tailorRes = await fetch(`${API_BASE}/tailor`, {
+    try {
+      let bullets = '';
+      if (showBullets) {
+        const tailorData = await apiFetch<{ tailored_bullets: string; cached: boolean }>('/tailor', {
+          method: 'POST',
+          headers: apiHeaders(),
+          body: JSON.stringify({ job_description: jobDescription, resume_bullets: resume, job_area: jobArea }),
+        });
+        bullets = tailorData.tailored_bullets;
+        setTailoredBullets(bullets);
+        setCached(tailorData.cached);
+      }
+
+      const draftData = await apiFetch<{ email: string }>('/draft', {
         method: 'POST',
         headers: apiHeaders(),
-        body: JSON.stringify({ job_description: jobDescription, resume_bullets: resume, job_area: jobArea }),
+        body: JSON.stringify({
+          job_description: jobDescription,
+          tailored_bullets: bullets || resume,
+          first_name: firstName,
+          last_name: lastName,
+          job_area: jobArea,
+          company_name: companyName,
+          output_type: outputType,
+          company_research: companyResearch ?? undefined,
+        }),
       });
-      const tailorData = await tailorRes.json();
-      bullets = tailorData.tailored_bullets;
-      setTailoredBullets(bullets);
-      setCached(tailorData.cached);
+      const cleanEmail = draftData.email
+        .replace(/^-{2,}\s*/gm, '')
+        .replace(/\*\*(.*?)\*\*/g, '$1')
+        .replace(/\*(.*?)\*/g, '$1')
+        .trim();
+
+      setEmail(cleanEmail);
+
+      const entry: HistoryEntry = {
+        id: Date.now().toString(),
+        jobTitle: jobTitle || 'Untitled',
+        company: companyName || '',
+        date: new Date().toLocaleDateString(),
+        score: matchData.score,
+        reason: matchData.reason,
+        email: cleanEmail,
+        outputType,
+        jobDescription,
+        tailoredBullets: bullets,
+        companyResearch,
+      };
+      const newHistory = [entry, ...history].slice(0, 100);
+      setHistory(newHistory);
+      setHistoryPage(0);
+      try {
+        localStorage.setItem('jobHistory', JSON.stringify(newHistory));
+      } catch {
+        // Quota exceeded — keep the in-memory history rather than crashing.
+      }
+    } catch (e) {
+      setError(`Generation failed: ${errorMessage(e)}`);
+    } finally {
+      setLoading(false);
     }
-
-    const draftRes = await fetch(`${API_BASE}/draft`, {
-      method: 'POST',
-      headers: apiHeaders(),
-      body: JSON.stringify({
-        job_description: jobDescription,
-        tailored_bullets: bullets || resume,
-        first_name: firstName,
-        last_name: lastName,
-        job_area: jobArea,
-        company_name: companyName,
-        output_type: outputType,
-        company_research: companyResearch ?? undefined,
-      }),
-    });
-    const draftData = await draftRes.json();
-    const cleanEmail = draftData.email
-      .replace(/^-{2,}\s*/gm, '')
-      .replace(/\*\*(.*?)\*\*/g, '$1')
-      .replace(/\*(.*?)\*/g, '$1')
-      .trim();
-
-    setEmail(cleanEmail);
-    setLoading(false);
-
-    const entry: HistoryEntry = {
-      id: Date.now().toString(),
-      jobTitle: jobTitle || 'Untitled',
-      company: companyName || '',
-      date: new Date().toLocaleDateString(),
-      score: matchData.score,
-      reason: matchData.reason,
-      email: cleanEmail,
-      outputType,
-      jobDescription,
-      tailoredBullets: bullets,
-      companyResearch,
-    };
-    const newHistory = [entry, ...history].slice(0, 100);
-    setHistory(newHistory);
-    setHistoryPage(0);
-    localStorage.setItem('jobHistory', JSON.stringify(newHistory));
   }
 
   function copyToClipboard(text: string, key: string) {
@@ -291,6 +325,14 @@ export default function Home() {
   return (
     <main className="min-h-screen bg-gray-950 text-white p-8 select-none">
       <div className="max-w-6xl mx-auto">
+
+        {/* Error banner */}
+        {error && (
+          <div className="mb-4 bg-red-900/40 border border-red-700/50 rounded-xl px-4 py-3 text-sm text-red-300 flex items-center justify-between select-text">
+            <span>{error}</span>
+            <button onClick={() => setError(null)} className="text-red-400 hover:text-white ml-4">✕</button>
+          </div>
+        )}
 
         {/* Header */}
         <div className="mb-8">
@@ -371,7 +413,7 @@ export default function Home() {
                   className="w-full bg-gray-800 rounded-lg px-3 py-1.5 text-sm text-gray-200 outline-none border border-gray-700 focus:border-blue-500 transition-colors select-text"
                   placeholder="auto-detected"
                   value={companyName}
-                  onChange={e => setCompanyName(e.target.value)}
+                  onChange={e => handleCompanyNameChange(e.target.value)}
                 />
               </div>
             </div>

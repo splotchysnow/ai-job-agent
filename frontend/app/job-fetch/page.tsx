@@ -2,8 +2,10 @@
 
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
+import { API_BASE, apiFetch, errorMessage } from '@/lib/api';
 
-const API_BASE = 'https://ai-job-agent-production-5cc3.up.railway.app';
+const DATE_LABELS = { '24hours': '24h', '3days': '3d', '1week': '1wk', '2weeks': '2wk' } as const;
+const MAX_POLL_FAILURES = 5;
 
 type FetchStatus = {
   status: 'running' | 'done' | 'error';
@@ -65,7 +67,7 @@ export default function JobFetchPage() {
     setFetchStatus(null);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE}/jobs/fetch`, {
+      const { task_id } = await apiFetch<{ task_id: string }>('/jobs/fetch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -77,34 +79,42 @@ export default function JobFetchPage() {
           name: sessionName,
         }),
       });
-      if (!res.ok) throw new Error(`Fetch failed (${res.status})`);
-      const { task_id } = await res.json();
       pollStatus(task_id);
     } catch (e) {
-      setError(String(e));
+      setError(`Fetch failed: ${errorMessage(e)}`);
       setFetchLoading(false);
     }
   }
 
   function pollStatus(taskId: string) {
     if (pollRef.current) clearInterval(pollRef.current);
+    let failures = 0;
+    const stop = (message?: string) => {
+      if (pollRef.current) clearInterval(pollRef.current);
+      pollRef.current = null;
+      setFetchLoading(false);
+      if (message) setError(message);
+      loadSessions();
+    };
     pollRef.current = setInterval(async () => {
       try {
-        const res = await fetch(`${API_BASE}/jobs/fetch/status/${taskId}`);
-        if (!res.ok) return;
+        const res = await fetch(`${API_BASE}/jobs/fetch/status/${encodeURIComponent(taskId)}`);
+        if (res.status === 404) {
+          // Status expired or the backend restarted mid-fetch — stop instead of polling forever.
+          stop('Lost track of this fetch. Check the session list below.');
+          return;
+        }
+        if (!res.ok) throw new Error(`status ${res.status}`);
+        failures = 0;
         const status: FetchStatus = await res.json();
         setFetchStatus(status);
         if (status.status === 'done' || status.status === 'error') {
-          clearInterval(pollRef.current!);
-          pollRef.current = null;
-          setFetchLoading(false);
-          if (status.status === 'error') setError(status.error || 'Fetch failed');
-          loadSessions();
+          stop(status.status === 'error' ? status.error || 'Fetch failed' : undefined);
         }
       } catch {
-        clearInterval(pollRef.current!);
-        pollRef.current = null;
-        setFetchLoading(false);
+        // One dropped poll shouldn't abandon a fetch that's still running server-side.
+        failures += 1;
+        if (failures >= MAX_POLL_FAILURES) stop('Lost connection to the backend while fetching.');
       }
     }, 2000);
   }
@@ -209,7 +219,7 @@ export default function JobFetchPage() {
                 value={sessionName}
                 onChange={e => setSessionName(e.target.value)}
                 disabled={fetchLoading}
-                placeholder={`${jobTitle || 'Software Engineer'}${location ? ' · ' + location : ''} · 1wk`}
+                placeholder={`${jobTitle || 'Software Engineer'}${location ? ' · ' + location : ''} · ${DATE_LABELS[datePosted]}`}
                 className="bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-blue-500 disabled:opacity-50"
               />
             </div>
